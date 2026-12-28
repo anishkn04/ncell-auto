@@ -157,6 +157,65 @@ object Anim {
         view.animate().scaleX(1f).scaleY(1f).setDuration(240L).setInterpolator(appleEase).start()
     }
 
+    /** Ultra-lightweight GPU-only elastic pop + soft halo ring burst for favoriting a pack. */
+    fun heartFavorite(icon: View, ring: View? = null) {
+        icon.animate().cancel()
+        icon.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+        val kf = arrayOf(
+            android.animation.Keyframe.ofFloat(0f, 0.72f),
+            android.animation.Keyframe.ofFloat(0.45f, 1.26f),
+            android.animation.Keyframe.ofFloat(0.78f, 0.94f),
+            android.animation.Keyframe.ofFloat(1f, 1f),
+        )
+        ObjectAnimator.ofPropertyValuesHolder(
+            icon,
+            android.animation.PropertyValuesHolder.ofKeyframe(View.SCALE_X, *kf),
+            android.animation.PropertyValuesHolder.ofKeyframe(View.SCALE_Y, *kf),
+        ).apply {
+            duration = 280L
+            interpolator = appleEase
+            start()
+        }
+        if (ring != null) {
+            ring.animate().cancel()
+            ring.visibility = View.VISIBLE
+            ring.scaleX = 0.55f
+            ring.scaleY = 0.55f
+            ring.alpha = 0.52f
+            ring.animate()
+                .scaleX(1.52f)
+                .scaleY(1.52f)
+                .alpha(0f)
+                .setDuration(290L)
+                .setInterpolator(appleEase)
+                .withEndAction { ring.visibility = View.GONE }
+                .start()
+        }
+    }
+
+    /** Calm, subtle settle animation for unfavoriting a pack. */
+    fun heartUnfavorite(icon: View, ring: View? = null) {
+        icon.animate().cancel()
+        if (ring != null) {
+            ring.animate().cancel()
+            ring.visibility = View.GONE
+        }
+        val kf = arrayOf(
+            android.animation.Keyframe.ofFloat(0f, 1f),
+            android.animation.Keyframe.ofFloat(0.42f, 0.78f),
+            android.animation.Keyframe.ofFloat(1f, 1f),
+        )
+        ObjectAnimator.ofPropertyValuesHolder(
+            icon,
+            android.animation.PropertyValuesHolder.ofKeyframe(View.SCALE_X, *kf),
+            android.animation.PropertyValuesHolder.ofKeyframe(View.SCALE_Y, *kf),
+        ).apply {
+            duration = 185L
+            interpolator = appleEase
+            start()
+        }
+    }
+
     /** Smooth text color transition. */
     fun animateTextColor(tv: TextView, fromColor: Int, toColor: Int, durationMs: Long = 180L) {
         if (fromColor == toColor) {

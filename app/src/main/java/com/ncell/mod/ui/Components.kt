@@ -384,6 +384,23 @@ object Ui {
     fun toast(ctx: Context, msg: String) {
         Toast.makeText(ctx.applicationContext, msg, Toast.LENGTH_SHORT).show()
     }
+
+    private fun tabPrefs(ctx: Context) =
+        ctx.applicationContext.getSharedPreferences("ncell_mod_prefs", Context.MODE_PRIVATE)
+
+    fun savedTabInt(ctx: Context, key: String, default: Int = 0): Int =
+        tabPrefs(ctx).getInt(key, default)
+
+    fun saveTabInt(ctx: Context, key: String, value: Int) {
+        tabPrefs(ctx).edit().putInt(key, value).apply()
+    }
+
+    fun savedTabStr(ctx: Context, key: String, default: String): String =
+        tabPrefs(ctx).getString(key, default) ?: default
+
+    fun saveTabStr(ctx: Context, key: String, value: String) {
+        tabPrefs(ctx).edit().putString(key, value).apply()
+    }
 }
 
 /** Zero-dependency pure-Kotlin wrapping flow layout for filter pill grids (Pack Filter sheet). */

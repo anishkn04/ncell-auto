@@ -88,6 +88,9 @@ class TransferScreen(app: AppNavigator, private val creditOnly: Boolean = false)
             loadTransferHistory(histBox)
         }
 
+        if (!creditOnly) {
+            activeTab = Ui.savedTabInt(ctx, "transfer_tab", 0).coerceIn(0, 2)
+        }
         val pager = SwipeTabPager(ctx).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             linkedTabBar = tabBar
@@ -95,6 +98,7 @@ class TransferScreen(app: AppNavigator, private val creditOnly: Boolean = false)
             onPagePreview = { idx -> if (idx == 2) ensureHistoryLoaded() }
             onPageSelected = { idx ->
                 activeTab = idx
+                if (!creditOnly) Ui.saveTabInt(ctx, "transfer_tab", idx)
                 if (idx == 2) ensureHistoryLoaded()
             }
         }
@@ -102,6 +106,7 @@ class TransferScreen(app: AppNavigator, private val creditOnly: Boolean = false)
 
         tabBar.setTabs(listOf("Send Balance", "Request", "History"), activeTab) { idx ->
             activeTab = idx
+            if (!creditOnly) Ui.saveTabInt(ctx, "transfer_tab", idx)
             if (idx == 2) ensureHistoryLoaded()
             pager.setCurrentPage(idx, animate = true, notify = false)
         }

@@ -36,7 +36,7 @@ import org.json.JSONObject
 import java.util.Locale
 
 /** Clean, cohesive Gift a Pack screen with 3 swipeable tabs: Gift Packs, Vouchers, History. */
-class GiftScreen(app: AppNavigator, initialTab: Int = 0) : Screen(app) {
+class GiftScreen(app: AppNavigator, private val initialTab: Int? = null) : Screen(app) {
 
     private enum class GiftSort(val label: String) {
         PRICE_DESC("Price ↓"),
@@ -45,7 +45,7 @@ class GiftScreen(app: AppNavigator, initialTab: Int = 0) : Screen(app) {
         VALIDITY_ASC("Validity ↑"),
     }
 
-    private var activeTab = initialTab.coerceIn(0, 2) // 0=Gift Packs, 1=Vouchers, 2=History
+    private var activeTab = (initialTab ?: 0).coerceIn(0, 2) // 0=Gift Packs, 1=Vouchers, 2=History
     private var selectedCat = "All" // All, Data, Voice, SMS
     private var sortMode = GiftSort.PRICE_DESC
     private var searchQuery = ""
@@ -72,6 +72,9 @@ class GiftScreen(app: AppNavigator, initialTab: Int = 0) : Screen(app) {
 
     private fun loadFilterPrefs() {
         val p = filterPrefs()
+        if (initialTab == null) {
+            activeTab = Ui.savedTabInt(ctx, "gift_tab", 0).coerceIn(0, 2)
+        }
         sortMode = p.getString("gift_sort", null)?.let { n ->
             GiftSort.entries.firstOrNull { it.name == n }
         } ?: GiftSort.PRICE_DESC
@@ -128,6 +131,7 @@ class GiftScreen(app: AppNavigator, initialTab: Int = 0) : Screen(app) {
             onPagePreview = { idx -> ensureTabReady(idx) }
             onPageSelected = { idx ->
                 activeTab = idx
+                if (initialTab == null) Ui.saveTabInt(ctx, "gift_tab", idx)
                 ensureTabReady(idx)
             }
         }
@@ -135,6 +139,7 @@ class GiftScreen(app: AppNavigator, initialTab: Int = 0) : Screen(app) {
 
         tabBar.setTabs(listOf("Gift Packs", "Vouchers", "History"), activeTab) { idx ->
             activeTab = idx
+            if (initialTab == null) Ui.saveTabInt(ctx, "gift_tab", idx)
             ensureTabReady(idx)
             pager.setCurrentPage(idx, animate = true, notify = false)
         }

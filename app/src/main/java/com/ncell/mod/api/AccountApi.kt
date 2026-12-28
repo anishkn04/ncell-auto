@@ -448,6 +448,153 @@ object AccountApi {
         return "${NcellClient.GAME_BASE_URL}/index.php?MSISDN=$encrypted"
     }
 
+    /** Lists pending & historical claimable campaign bonuses (e.g. Play & Win rewards). */
+    fun claimableBonuses(acc: AccountSession): JSONObject {
+        val body = JSONObject().apply {
+            put("requestHeader", NcellClient.requestHeader(acc, "CLAIMABLE_BONUS_LIST"))
+        }
+        return NcellClient.postAccepting(
+            "/v1.0/offermgt/claimable-bonus/list",
+            body,
+            acc.accessToken,
+            allowNullCode = true,
+        )
+    }
+
+    /** Claims a pending bonus by its exact `claimId` (preserves original JSON string/number type). */
+    fun claimBonus(acc: AccountSession, claimId: Any): JSONObject {
+        val body = JSONObject().apply {
+            put("requestHeader", NcellClient.requestHeader(acc, "CLAIM_BONUS"))
+            put("claimId", claimId)
+        }
+        return NcellClient.postAccepting(
+            "/v1.0/offermgt/claimable-bonus/claim",
+            body,
+            acc.accessToken,
+            allowNullCode = true,
+        )
+    }
+
+    fun extractClaimableBonuses(resp: JSONObject?): JSONArray {
+        if (resp == null) return JSONArray()
+        return resp.optJSONArray("bonuses")
+            ?: resp.optJSONObject("data")?.optJSONArray("bonuses")
+            ?: resp.optJSONObject("claimableBonusResponse")?.optJSONArray("bonuses")
+            ?: JSONArray()
+    }
+
+    fun countPendingBonuses(resp: JSONObject?): Int {
+        val arr = extractClaimableBonuses(resp)
+        var count = 0
+        for (i in 0 until arr.length()) {
+            val status = arr.optJSONObject(i)?.optString("bonusStatus")?.trim().orEmpty()
+            if (status.equals("PENDING", ignoreCase = true)) count++
+        }
+        return count
+    }
+
+    /** Fetches server-synced favorite packs (`/v1.0/favorite/fetch`). */
+    fun favorites(acc: AccountSession): JSONObject {
+        val body = JSONObject().apply {
+            put("msisdn", acc.msisdn)
+            put("requestHeader", NcellClient.requestHeader(acc, "SHOP"))
+        }
+        return NcellClient.postAccepting(
+            "/v1.0/favorite/fetch",
+            body,
+            acc.accessToken,
+            allowNullCode = true,
+        )
+    }
+
+    /** Toggles a pack's favorite status on Ncell's server (`/v1.0/favorite/create`). */
+    fun toggleFavorite(acc: AccountSession, plan: JSONObject): JSONObject {
+        val tech = plan.optJSONObject("techInfo")
+        val subCode = tech?.optString("subscriptionCode")?.trim().orEmpty()
+            .ifEmpty { plan.optString("subscriptionCode").trim() }
+        val rawId = plan.opt("id")?.takeUnless { it === JSONObject.NULL }
+            ?: plan.opt("productId")?.takeUnless { it === JSONObject.NULL }
+        val idVal: Any = when (rawId) {
+            is Number -> rawId
+            is String -> rawId.trim().let { s -> s.toLongOrNull() ?: s }
+            else -> ""
+        }
+        val name = plan.optString("ncellName").trim()
+            .ifEmpty { plan.optJSONObject("displayInfo")?.optString("displayName")?.trim().orEmpty() }
+        // Official Ncell backend uses both `ncellProductCode` and typo `necllProductCode`.
+        val prodCode = plan.optString("ncellProductCode").trim()
+            .ifEmpty { plan.optString("necllProductCode").trim() }
+            .ifEmpty { tech?.optString("productCode")?.trim().orEmpty() }
+        // Official Ncell app sends `item.category.name` (e.g. GSM_DATA / GSM_VOICE / GSM_SMS),
+        // NOT the UI tab display label ("DATA & VOICE").
+        val apiCategory = plan.optJSONObject("category")?.optString("name")?.trim().orEmpty()
+            .ifEmpty { plan.optString("apiCategoryName").trim() }
+            .ifEmpty {
+                when (plan.optString("categoryName").trim().uppercase(java.util.Locale.US)) {
+                    "VOICE", "GSM_VOICE" -> "GSM_VOICE"
+                    "SMS", "GSM_SMS" -> "GSM_SMS"
+                    "DATA", "DATA & VOICE", "GSM_DATA", "BEST OFFER", "" -> "GSM_DATA"
+                    else -> plan.optString("categoryName").trim()
+                }
+            }
+        val body = JSONObject().apply {
+            put("favoriteProductDTO", JSONObject().apply {
+                put("msisdn", acc.msisdn)
+                put("subscriptionCode", subCode)
+                put("id", idVal)
+                put("ncellName", name)
+                put("ncellProductCode", prodCode)
+                put("categoryName", apiCategory)
+            })
+            put("requestHeader", NcellClient.requestHeader(acc, "SHOP"))
+        }
+        return NcellClient.postAccepting(
+            "/v1.0/favorite/create",
+            body,
+            acc.accessToken,
+            allowNullCode = true,
+        )
+    }
+
+    /** Returns `true` if `/v1.0/favorite/create` confirmed Added, `false` if Removed, or `null` if unknown. */
+    fun parseToggleFavoriteResult(resp: JSONObject?): Boolean? {
+        if (resp == null) return null
+        val fp = resp.optJSONObject("favoriteProduct")
+        if (fp != null) return !fp.optBoolean("deleted", false)
+        val desc = resp.optJSONObject("responseHeader")?.optString("responseDesc")?.trim().orEmpty()
+        return when {
+            desc.contains("removed", ignoreCase = true) -> false
+            desc.contains("added", ignoreCase = true) -> true
+            else -> null
+        }
+    }
+
+    fun extractFavoriteList(resp: JSONObject?): JSONArray {
+        if (resp == null) return JSONArray()
+        return resp.optJSONArray("favoriteProductList")
+            ?: resp.optJSONArray("availablePackages")
+            ?: JSONArray()
+    }
+
+    fun extractFavoriteKeys(resp: JSONObject?): LinkedHashSet<String> {
+        val out = LinkedHashSet<String>()
+        val arr = extractFavoriteList(resp)
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            collectPackKeys(obj, out)
+        }
+        return out
+    }
+
+    fun collectPackKeys(pkg: JSONObject, out: MutableCollection<String>) {
+        val sub = pkg.optJSONObject("techInfo")?.optString("subscriptionCode")?.trim().orEmpty()
+            .ifEmpty { pkg.optString("subscriptionCode").trim() }
+        val id = pkg.opt("id")?.takeUnless { it === JSONObject.NULL }?.toString()?.trim().orEmpty()
+            .ifEmpty { pkg.opt("productId")?.takeUnless { it === JSONObject.NULL }?.toString()?.trim().orEmpty() }
+        if (sub.isNotEmpty()) out.add(sub)
+        if (id.isNotEmpty()) out.add(id)
+    }
+
     private fun parseLongId(v: Any?): Long? = when (v) {
         is Number -> v.toLong()
         is String -> v.trim().toLongOrNull()

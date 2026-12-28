@@ -356,7 +356,7 @@ class ProfileScreen(app: AppNavigator) : Screen(app) {
 
         val billingCard = Ui.card(ctx, fill = Theme.WHITE, radiusDp = 14f, borderColor = 0xFFEFEFF2.toInt(), padDp = 6f, elevationDp = 1.2f).apply {
             addView(menuItem(IconType.USAGE_BARS, "Usage & History", "Usage summary, call records & recharge history") {
-                app.push(UsageHistoryScreen(app, initialTab = 0))
+                app.push(UsageHistoryScreen(app))
             })
             addView(menuItem(IconType.LOCATION, "Ncell Centres", "Find nearby Ncell store locations & hours") {
                 app.push(CentersScreen(app))

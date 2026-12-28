@@ -16,7 +16,7 @@ enum class IconType {
     CLOCK, INFO, GIFT, GIFT_COLOR, SLIDERS, CROWN, TIER_EMBLEM,
     DATA, PHONE, SMS, TRANSFER, LOAN, HISTORY, LOCATION, SIM, SHIELD,
     TRASH, CHECK, PLUS, CLOSE, REFRESH, LOGOUT,
-    LINK, USAGE_BARS, BLOCK_SIM, TIER_WINGED, LOCK, COPY,
+    LINK, USAGE_BARS, BLOCK_SIM, TIER_WINGED, LOCK, COPY, HEART, HEART_FILLED,
 }
 
 /**
@@ -32,7 +32,8 @@ object IconDrawables {
             IconType.USAGE_WALLET, IconType.USAGE_DATA, IconType.USAGE_CALL, IconType.USAGE_SMS,
             IconType.ESIM, IconType.QUICK_SIM, IconType.CALL_DETAILS, IconType.SIREN, IconType.TOLL, IconType.PAYG,
             IconType.MISSED, IconType.PIN, IconType.DATA_OFF, IconType.MESSAGE,
-            IconType.AVATAR, IconType.PERSON, IconType.PLANE, IconType.HELP, IconType.HEADSET -> return symbol(type, color)
+            IconType.AVATAR, IconType.PERSON, IconType.PLANE, IconType.HELP, IconType.HEADSET,
+            IconType.HEART, IconType.HEART_FILLED -> return symbol(type, color)
             IconType.HOME_FILLED -> R.drawable.ic_orig_home_fill to false
             IconType.HOME_OUTLINE -> R.drawable.ic_orig_home_line to false
             IconType.PACKS -> R.drawable.ic_orig_packs to false
@@ -326,6 +327,16 @@ private fun symbol(icon: IconType, tint: Int): Drawable {
                 addRoundRect(16f, 12f, 21f, 18f, 1f, 1f, android.graphics.Path.Direction.CW)
                 moveTo(21f, 17f); quadTo(21f, 22f, 14f, 21f)
             }
+            IconType.HEART, IconType.HEART_FILLED -> {
+                moveTo(12f, 20.6f)
+                cubicTo(11.6f, 20.3f, 3.2f, 14.9f, 3.2f, 8.9f)
+                cubicTo(3.2f, 5.8f, 5.6f, 3.6f, 8.4f, 3.6f)
+                cubicTo(10.1f, 3.6f, 11.4f, 4.5f, 12f, 5.7f)
+                cubicTo(12.6f, 4.5f, 13.9f, 3.6f, 15.6f, 3.6f)
+                cubicTo(18.4f, 3.6f, 20.8f, 5.8f, 20.8f, 8.9f)
+                cubicTo(20.8f, 14.9f, 12.4f, 20.3f, 12f, 20.6f)
+                close()
+            }
             else -> error("Unsupported symbol")
         }
     }
@@ -333,7 +344,11 @@ private fun symbol(icon: IconType, tint: Int): Drawable {
         intrinsicWidth = 24
         intrinsicHeight = 24
         paint.color = tint
-        paint.style = if (icon == IconType.PLANE || icon == IconType.AVATAR) android.graphics.Paint.Style.FILL else android.graphics.Paint.Style.STROKE
+        paint.style = if (icon == IconType.PLANE || icon == IconType.AVATAR || icon == IconType.HEART_FILLED) {
+            android.graphics.Paint.Style.FILL
+        } else {
+            android.graphics.Paint.Style.STROKE
+        }
         paint.strokeWidth = when (icon) {
             IconType.VALIDITY, IconType.PRICE_TAG -> 2.3f
             IconType.BUY_DATA -> 2f
@@ -346,6 +361,7 @@ private fun symbol(icon: IconType, tint: Int): Drawable {
             IconType.CALL_DETAILS, IconType.MISSED -> 1.7f
             IconType.SIREN, IconType.PIN, IconType.PERSON -> 1.52f
             IconType.MESSAGE -> 1.7f
+            IconType.HEART -> 1.75f
             IconType.PAYG -> 2f
             IconType.DATA_OFF -> 2.22f
             else -> 1.65f

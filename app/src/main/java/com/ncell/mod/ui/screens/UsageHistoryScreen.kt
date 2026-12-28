@@ -31,7 +31,7 @@ import org.json.JSONObject
 
 class UsageHistoryScreen(
     app: AppNavigator,
-    initialTab: Int = 0,
+    private val initialTab: Int? = null,
     private val serviceEntry: Boolean = false,
 ) : Screen(app) {
 
@@ -47,11 +47,12 @@ class UsageHistoryScreen(
         }
     }
 
-    private var activeTab = initialTab // 0=Usage, 1=Packs, 2=Recharge, 3=Transfer, 4=Missed Calls
-    private var lookbackDays = if (serviceEntry && initialTab == 0) 1 else 7
+    private var activeTab = initialTab ?: 0 // 0=Usage, 1=Packs, 2=Recharge, 3=Transfer, 4=Missed Calls
+    private var lookbackDays = if (serviceEntry && (initialTab ?: 0) == 0) 1 else 7
     private var usageDays = lookbackDays
     private var activityDays = 7
     private val missedOnly = serviceEntry && initialTab == 4
+    private val tabPrefKey = if (serviceEntry) "call_details_tab" else "usage_history_tab"
     private var requestPending = false
 
     private lateinit var tabBar: AnimatedTabBar
@@ -121,8 +122,10 @@ class UsageHistoryScreen(
                 pageViews.add(sc)
                 pageBoxes.add(box)
             }
-            val initialIdx = activeTab.coerceIn(0, tabs.lastIndex)
+            val resolvedStart = initialTab ?: Ui.savedTabInt(ctx, tabPrefKey, 0)
+            val initialIdx = resolvedStart.coerceIn(0, tabs.lastIndex)
             activeTab = initialIdx
+            if (serviceEntry) lookbackDays = if (initialIdx == 0) usageDays else activityDays
             bodyBox = pageBoxes[initialIdx]
 
             fun syncLookbackForTab(idx: Int) {
@@ -145,6 +148,7 @@ class UsageHistoryScreen(
                 onPageSelected = { idx ->
                     syncLookbackForTab(idx)
                     activeTab = idx
+                    if (initialTab == null) Ui.saveTabInt(ctx, tabPrefKey, idx)
                     bodyBox = pageBoxes[idx]
                     ensureLoaded(idx)
                 }
@@ -155,6 +159,7 @@ class UsageHistoryScreen(
             tabBar.setTabs(tabs, initialIdx) { idx ->
                 syncLookbackForTab(idx)
                 activeTab = idx
+                if (initialTab == null) Ui.saveTabInt(ctx, tabPrefKey, idx)
                 bodyBox = pageBoxes[idx]
                 ensureLoaded(idx)
                 pager.setCurrentPage(idx, animate = true, notify = false)

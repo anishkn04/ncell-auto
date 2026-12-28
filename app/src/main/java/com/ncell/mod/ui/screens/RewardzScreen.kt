@@ -78,6 +78,7 @@ class RewardzScreen(app: AppNavigator) : Screen(app) {
     private lateinit var bottomBar: LinearLayout
 
     override fun buildView(): View {
+        activityType = Ui.savedTabInt(ctx, "rewardz_activity_type", 0).coerceIn(0, 1)
         val root = Ui.vBox(ctx).apply {
             setBackgroundColor(0xFFF7F7FC.toInt())
             layoutParams = ViewGroup.LayoutParams(
@@ -771,10 +772,14 @@ class RewardzScreen(app: AppNavigator) : Screen(app) {
             minimumHeight = Theme.dp(ctx, 220f)
             linkedTabBar = subTabs
             setPages(listOf(earnedHolder, spentHolder), activityType)
-            onPageSelected = { idx -> activityType = idx }
+            onPageSelected = { idx ->
+                activityType = idx
+                Ui.saveTabInt(ctx, "rewardz_activity_type", idx)
+            }
         }
         subTabs.setTabs(listOf("Earned", "Spent"), activityType) { idx ->
             activityType = idx
+            Ui.saveTabInt(ctx, "rewardz_activity_type", idx)
             actPager.setCurrentPage(idx, animate = true, notify = false)
         }
         bodyBox.addView(subTabs)

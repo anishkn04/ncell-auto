@@ -188,6 +188,9 @@ internal fun showGlobalSearch(app: AppNavigator) {
         FeatureEntry("Usage & History", "Usage summary, logs & CDR", IconType.HISTORY, "cdr call log recharge history missed calls", true) {
             app.push(UsageHistoryScreen(app))
         },
+        FeatureEntry("My Rewards", "Claim Play & Win & bonus rewards", IconType.GIFT, "rewards claim bonus play win 50gb campaign", true) {
+            app.push(RewardsScreen(app))
+        },
         FeatureEntry("Play & Win", "Daily check-in & arcade games", IconType.GIFT, "games spin checkin quiz play win") {
             app.openMainTab(MainTab.GAMES)
         },

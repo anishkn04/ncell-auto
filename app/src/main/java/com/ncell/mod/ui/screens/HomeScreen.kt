@@ -50,6 +50,9 @@ class HomeScreen(app: AppNavigator) : Screen(app) {
     private lateinit var updateBannerSlot: FrameLayout
     private lateinit var packsPanel: LinearLayout
     private lateinit var shakeWin: ShakeWinController
+    private lateinit var rewardsBadgeTv: TextView
+    private lateinit var rewardsSubTv: TextView
+    private var lastBonuses: JSONObject? = null
     private var refreshing = false
     private var cacheLoaded = false
     private var updateCheckedThisSession = false
@@ -132,6 +135,9 @@ class HomeScreen(app: AppNavigator) : Screen(app) {
         shakeWin = ShakeWinController(this, app) { refreshAll(force = true) }
         bodyContainer.addView(buildShakeWinBanner(), LinearLayout.LayoutParams(-1, -2).apply {
             topMargin = Theme.dp(ctx, 12f)
+        })
+        bodyContainer.addView(buildRewardsBanner(), LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = Theme.dp(ctx, 10f)
         })
         scroll.addView(bodyContainer)
         swipeRefresh = SwipeRefreshView(ctx, scroll) {
@@ -367,7 +373,7 @@ class HomeScreen(app: AppNavigator) : Screen(app) {
         val row2Items = listOf(
             QaItem(IconType.GIFT_COLOR, "Gift a Pack") { app.push(GiftScreen(app)) },
             QaItem(IconType.CROWN, "Ncell\nRewardz", QuickGlyph.REWARDS) { app.push(RewardzScreen(app)) },
-            QaItem(IconType.HISTORY, "Usage &\nHistory") { app.push(UsageHistoryScreen(app, initialTab = 0)) },
+            QaItem(IconType.HISTORY, "Usage &\nHistory") { app.push(UsageHistoryScreen(app)) },
             QaItem(IconType.PLANE, "Roaming") { app.push(RoamingScreen(app)) },
         )
 
@@ -458,6 +464,65 @@ class HomeScreen(app: AppNavigator) : Screen(app) {
             addView(Ui.iconView(ctx, IconType.CHEVRON_RIGHT, Theme.PURPLE, 16f, 1.8f))
         }
 
+    private fun buildRewardsBanner(): View =
+        Ui.hBox(ctx, Gravity.CENTER_VERTICAL).apply {
+            background = Theme.ripple(Theme.roundRect(ctx, Theme.WHITE, 14f, 0xFFEDE2F4.toInt(), 1f))
+            elevation = Theme.dpF(ctx, 1f)
+            val hp = Theme.dp(ctx, 14f)
+            val vp = Theme.dp(ctx, 12f)
+            setPadding(hp, vp, hp, vp)
+            isClickable = true
+            Ui.attachPressScale(this)
+            setOnClickListener {
+                app.push(RewardsScreen(app) { refreshAll(force = true) })
+            }
+
+            val badgeSz = Theme.dp(ctx, 40f)
+            addView(
+                FrameLayout(ctx).apply {
+                    layoutParams = LinearLayout.LayoutParams(badgeSz, badgeSz)
+                    background = Theme.roundRect(ctx, 0xFFF5F0FA.toInt(), 12f)
+                    val isz = Theme.dp(ctx, 20f)
+                    addView(
+                        Ui.iconView(ctx, IconType.GIFT, Theme.PURPLE, 20f, 1.7f),
+                        FrameLayout.LayoutParams(isz, isz, Gravity.CENTER),
+                    )
+                },
+            )
+            addView(Ui.spacer(ctx, wDp = 12f))
+            rewardsSubTv = Ui.tv(ctx, "Claim Play & Win & campaign bonuses", 12f, Theme.TEXT_SECONDARY, maxLines = 1)
+            addView(
+                Ui.vBox(ctx).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    addView(Ui.tv(ctx, "My Rewards", 14.5f, Theme.TEXT_PRIMARY, weight = FontWeight.SEMIBOLD, maxLines = 1))
+                    addView(Ui.spacer(ctx, 2f))
+                    addView(rewardsSubTv)
+                },
+            )
+            rewardsBadgeTv = Ui.tv(ctx, "", 11.5f, Theme.WHITE, weight = FontWeight.SEMIBOLD, maxLines = 1).apply {
+                visibility = View.GONE
+                background = Theme.roundRect(ctx, Theme.PURPLE, 10f)
+                setPadding(Theme.dp(ctx, 8f), Theme.dp(ctx, 2.5f), Theme.dp(ctx, 8f), Theme.dp(ctx, 2.5f))
+                layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = Theme.dp(ctx, 8f) }
+            }
+            addView(rewardsBadgeTv)
+            addView(Ui.iconView(ctx, IconType.CHEVRON_RIGHT, Theme.PURPLE, 16f, 1.8f))
+        }
+
+    private fun renderRewardsBadge() {
+        val pendingCount = AccountApi.countPendingBonuses(lastBonuses)
+        if (pendingCount > 0) {
+            rewardsBadgeTv.text = if (pendingCount == 1) "1 Claim" else "$pendingCount Claims"
+            rewardsBadgeTv.visibility = View.VISIBLE
+            rewardsSubTv.text = if (pendingCount == 1) "1 reward ready to claim now" else "$pendingCount rewards ready to claim now"
+            rewardsSubTv.setTextColor(Theme.PURPLE)
+        } else {
+            rewardsBadgeTv.visibility = View.GONE
+            rewardsSubTv.text = "Claim Play & Win & campaign bonuses"
+            rewardsSubTv.setTextColor(Theme.TEXT_SECONDARY)
+        }
+    }
+
     private fun loadCachedAndRender() {
         val msisdn = app.store.activeMsisdnHint() ?: return
         // Read plain SharedPreferences cache immediately for zero-flash frame-1 startup.
@@ -480,6 +545,12 @@ class HomeScreen(app: AppNavigator) : Screen(app) {
                 renderTier()
             }
         }
+        if (lastBonuses == null) {
+            app.store.readCache(msisdn, RewardsScreen.CACHE_KEY)?.let {
+                lastBonuses = it
+                renderRewardsBadge()
+            }
+        }
     }
 
     private fun refreshAll(fromSwipe: Boolean = false, force: Boolean = false) {
@@ -493,7 +564,7 @@ class HomeScreen(app: AppNavigator) : Screen(app) {
         refreshing = true
         lastRefreshStartedAtMs = now
         setSyncState(0, msisdn)
-        var pending = 3
+        var pending = 4
         var balanceFailed = false
         fun markOneDone() {
             if (--pending == 0) {
@@ -556,6 +627,21 @@ class HomeScreen(app: AppNavigator) : Screen(app) {
             },
             onError = {
                 renderTier()
+                markOneDone()
+            },
+        )
+        launch(
+            work = {
+                val value = app.auth.authenticated { AccountApi.claimableBonuses(it) }
+                value to value.toString()
+            },
+            onSuccess = { (resp, encoded) ->
+                lastBonuses = resp
+                app.store.writeEncodedCache(msisdn, RewardsScreen.CACHE_KEY, encoded)
+                renderRewardsBadge()
+                markOneDone()
+            },
+            onError = {
                 markOneDone()
             },
         )
@@ -969,10 +1055,33 @@ class HomeScreen(app: AppNavigator) : Screen(app) {
                         }
                     }
                     addView(Ui.spacer(ctx, 16f))
-                    addView(Ui.primaryButton(ctx, "Buy More Packs", Theme.PURPLE, 12f, 46f) {
-                        dismiss()
-                        app.openMainTab(MainTab.PACKS)
-                    })
+                    addView(
+                        Ui.hBox(ctx).apply {
+                            addView(
+                                Ui.tv(ctx, "My Rewards", 15f, Theme.PURPLE, weight = FontWeight.MEDIUM).apply {
+                                    gravity = Gravity.CENTER
+                                    background = Theme.ripple(Theme.roundRect(ctx, Theme.WHITE, 12f, Theme.PURPLE, 1.2f))
+                                    layoutParams = LinearLayout.LayoutParams(0, Theme.dp(ctx, 46f), 1f)
+                                    isClickable = true
+                                    isFocusable = true
+                                    Ui.attachPressScale(this)
+                                    setOnClickListener {
+                                        dismiss()
+                                        app.push(RewardsScreen(app) { refreshAll(force = true) })
+                                    }
+                                },
+                            )
+                            addView(Ui.spacer(ctx, wDp = 10f))
+                            addView(
+                                Ui.primaryButton(ctx, "Buy Packs", Theme.PURPLE, 12f, 46f) {
+                                    dismiss()
+                                    app.openMainTab(MainTab.PACKS)
+                                }.apply {
+                                    layoutParams = LinearLayout.LayoutParams(0, Theme.dp(ctx, 46f), 1f)
+                                },
+                            )
+                        },
+                    )
                 })
             }
         }

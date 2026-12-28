@@ -289,19 +289,23 @@ class RechargeScreen(app: AppNavigator) : Screen(app) {
             loadAmounts(forceRefresh = true)
             loadMethods(forceRefresh = true)
         }
+        val initialIdx = Ui.savedTabInt(ctx, "recharge_tab", 0).coerceIn(0, 1)
+        online = initialIdx == 0
         val pager = SwipeTabPager(ctx).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             linkedTabBar = tabs
-            setPages(listOf(onlineRefresh, cardScroll), 0)
+            setPages(listOf(onlineRefresh, cardScroll), initialIdx)
             onPageSelected = { idx ->
                 online = idx == 0
+                Ui.saveTabInt(ctx, "recharge_tab", idx)
                 if (online) pinInput.clearFocus() else amount.clearFocus()
             }
         }
         root.addView(pager)
 
-        tabs.setTabs(listOf("Pay Online", "Recharge Card"), 0) { idx ->
+        tabs.setTabs(listOf("Pay Online", "Recharge Card"), initialIdx) { idx ->
             online = idx == 0
+            Ui.saveTabInt(ctx, "recharge_tab", idx)
             if (online) pinInput.clearFocus() else amount.clearFocus()
             pager.setCurrentPage(idx, animate = true, notify = false)
         }

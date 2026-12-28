@@ -58,6 +58,8 @@ object NepalTime {
         "MMM dd yyyy",
         "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
         "yyyy-MM-dd'T'HH:mm:ss'Z'",
+        "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+        "yyyy-MM-dd'T'HH:mm:ssXXX",
         "yyyy-MM-dd'T'HH:mm:ss.SSS",
         "yyyy-MM-dd'T'HH:mm:ss",
         "yyyy-MM-dd HH:mm:ss",
@@ -115,6 +117,14 @@ object NepalTime {
         val parsed = parseDate(text) ?: return text
         val out = format("dd MMM yyyy, hh:mm a")
         return out.format(parsed)
+    }
+
+    /** Formats claim deadlines like "11:59 PM, 31 December 2026" in Nepal time (GMT+05:45). */
+    fun formatClaimDeadline(raw: String?): String {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty() || text.equals("null", ignoreCase = true)) return ""
+        val parsed = parseDate(text) ?: return text
+        return format("h:mm a, d MMMM yyyy").format(parsed)
     }
 
     /** Matches original Ncell Home quota hint ("Less than a day left", "3 days left", or "28 Dec 2026"). */

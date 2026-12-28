@@ -86,6 +86,9 @@ class SaapatiScreen(app: AppNavigator) : Screen(app) {
             pageBoxes[f.key] = box
         }
 
+        val savedKey = Ui.savedTabStr(ctx, "saapati_tab", "ALL")
+        activeIdx = filters.indexOfFirst { it.key == savedKey }.coerceAtLeast(0)
+
         tabPager = SwipeTabPager(ctx).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             linkedTabBar = tabBar
@@ -95,14 +98,20 @@ class SaapatiScreen(app: AppNavigator) : Screen(app) {
             }
             onPageSelected = { idx ->
                 activeIdx = idx
-                filters.getOrNull(idx)?.let { loadCategory(it.key) }
+                filters.getOrNull(idx)?.let {
+                    Ui.saveTabStr(ctx, "saapati_tab", it.key)
+                    loadCategory(it.key)
+                }
             }
         }
         root.addView(tabPager)
 
         tabBar.setTabs(filters.map { it.label }, activeIdx) { idx ->
             activeIdx = idx
-            filters.getOrNull(idx)?.let { loadCategory(it.key) }
+            filters.getOrNull(idx)?.let {
+                Ui.saveTabStr(ctx, "saapati_tab", it.key)
+                loadCategory(it.key)
+            }
             tabPager.setCurrentPage(idx, animate = true, notify = false)
         }
 

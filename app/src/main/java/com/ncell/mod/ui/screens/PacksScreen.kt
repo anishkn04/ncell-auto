@@ -61,6 +61,8 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
         val swipeRefresh: SwipeRefreshView,
     ) {
         var dirty: Boolean = true
+        var countLabelView: TextView? = null
+        var visibleCount: Int = 0
     }
 
     private lateinit var tabBar: AnimatedTabBar
@@ -76,11 +78,20 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
     private lateinit var sortIconView: android.widget.ImageView
     private val tabPages = LinkedHashMap<String, TabPage>()
 
+    private data class HeartBinding(
+        val pkg: JSONObject,
+        val ring: View?,
+    )
+
     private var bestOffers: List<JSONObject> = emptyList()
     private val packagesByCategory = LinkedHashMap<String, MutableList<JSONObject>>()
+    private val favoriteKeys = LinkedHashSet<String>()
+    private var serverFavorites: List<JSONObject> = emptyList()
+    private val togglingFavKeys = HashSet<String>()
+    private val heartButtons = java.util.WeakHashMap<android.widget.ImageView, HeartBinding>()
     private val loadedTabs = HashSet<String>()
     private var fetchGeneration = 0
-    private val defaultOrder = listOf("Best Offer", "DATA & VOICE", "VOICE", "SMS")
+    private val defaultOrder = listOf("Best Offer", "DATA & VOICE", "VOICE", "SMS", FAVORITES_TAB)
     private var categories = defaultOrder
     private fun categoryOrder(label: String) = defaultOrder.indexOfFirst { it.equals(label, true) }.takeIf { it >= 0 } ?: Int.MAX_VALUE
     private var selectedTab = initialCategory?.takeUnless { it.equals("Roaming", true) } ?: "DATA & VOICE"
@@ -90,6 +101,7 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
         "DATA & VOICE" -> "Data & Voice"
         "VOICE" -> "Voice"
         "SMS" -> "SMS"
+        "FAVORITES" -> "Favorites"
         else -> raw
     }
 
@@ -116,6 +128,10 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
 
     private fun loadFilterPrefs() {
         val p = filterPrefs()
+        if (initialCategory == null) {
+            val saved = Ui.savedTabStr(ctx, "packs_tab", "DATA & VOICE")
+            if (saved in categories) selectedTab = saved
+        }
         sortMode = p.getString("packs_sort", null)?.let { name ->
             SortMode.entries.firstOrNull { it.name == name }
         } ?: SortMode.DEFAULT
@@ -213,9 +229,9 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
         searchBarWrap.addView(searchBox)
         root.addView(searchBarWrap)
 
-        // Clean 4-Tab Category Bar (fits 100% across width with zero horizontal overflow)
+        // Scrollable 5-Tab Category Bar (auto-centers active tab cleanly on tap & swipe)
         val tabBarWrap = Ui.vBox(ctx).apply { setBackgroundColor(Theme.WHITE) }
-        tabBar = AnimatedTabBar(ctx, scrollable = false, verticalPaddingDp = 11f, labelSizeSp = 13f)
+        tabBar = AnimatedTabBar(ctx, scrollable = true, verticalPaddingDp = 11f, labelSizeSp = 13f)
         tabBar.accentFor = { Theme.PINK }
         tabBarWrap.addView(tabBar)
         root.addView(tabBarWrap)
@@ -234,6 +250,7 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
             onPageSelected = { idx ->
                 categories.getOrNull(idx)?.let { cat ->
                     selectedTab = cat
+                    if (initialCategory == null) Ui.saveTabStr(ctx, "packs_tab", cat)
                     ensurePageRendered(cat)
                     updateHeaderButtons()
                 }
@@ -313,6 +330,207 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
         for (p in tabPages.values) p.swipeRefresh.finishRefresh()
     }
 
+    private fun packKeys(pkg: JSONObject): List<String> {
+        val out = ArrayList<String>(2)
+        AccountApi.collectPackKeys(pkg, out)
+        return out
+    }
+
+    private fun canonicalFavKey(pkg: JSONObject): String =
+        packKeys(pkg).firstOrNull().orEmpty()
+
+    private fun isFavorite(pkg: JSONObject): Boolean {
+        val techSub = pkg.optJSONObject("techInfo")?.optString("subscriptionCode")?.trim().orEmpty()
+        if (techSub.isNotEmpty() && techSub in favoriteKeys) return true
+        val rootSub = pkg.optString("subscriptionCode").trim()
+        if (rootSub.isNotEmpty() && rootSub in favoriteKeys) return true
+        val id = pkg.opt("id")?.takeUnless { it === JSONObject.NULL }?.toString()?.trim().orEmpty()
+        if (id.isNotEmpty() && id in favoriteKeys) return true
+        val pid = pkg.opt("productId")?.takeUnless { it === JSONObject.NULL }?.toString()?.trim().orEmpty()
+        return pid.isNotEmpty() && pid in favoriteKeys
+    }
+
+    private fun syncHeartIcon(
+        iv: android.widget.ImageView,
+        fav: Boolean,
+        animate: Boolean,
+        ring: View? = null,
+    ) {
+        iv.setImageDrawable(
+            com.ncell.mod.ui.IconDrawables.get(
+                ctx,
+                if (fav) IconType.HEART_FILLED else IconType.HEART,
+                if (fav) HEART_ACTIVE_COLOR else HEART_IDLE_COLOR,
+            ),
+        )
+        iv.contentDescription = if (fav) "Remove from favorites" else "Add to favorites"
+        if (animate) {
+            if (fav) Anim.heartFavorite(iv, ring) else Anim.heartUnfavorite(iv, ring)
+        }
+    }
+
+    private fun syncVisibleHearts() {
+        val iter = heartButtons.entries.iterator()
+        while (iter.hasNext()) {
+            val (iv, binding) = iter.next()
+            syncHeartIcon(iv, isFavorite(binding.pkg), animate = false, ring = binding.ring)
+        }
+    }
+
+    /** Collects distinct-category catalog copies of `pkg` (some packs exist in both GSM_DATA & GSM_VOICE). */
+    private fun matchingCatalogCopies(pkg: JSONObject): List<JSONObject> {
+        val keys = packKeys(pkg)
+        if (keys.isEmpty()) return listOf(pkg)
+        val byCat = LinkedHashMap<String, JSONObject>()
+        fun add(cand: JSONObject) {
+            val cat = cand.optJSONObject("category")?.optString("name")?.trim().orEmpty()
+                .ifEmpty { cand.optString("apiCategoryName").trim() }
+                .ifEmpty { cand.optString("categoryName").trim() }
+            if (cat.isNotEmpty() && !byCat.containsKey(cat)) byCat[cat] = cand
+        }
+        for (list in packagesByCategory.values) {
+            for (cand in list) {
+                if (packKeys(cand).any { it in keys }) add(cand)
+            }
+        }
+        if (byCat.isEmpty()) add(pkg)
+        return byCat.values.toList()
+    }
+
+    private fun persistCatalogCacheAsync(expectedGen: Int = fetchGeneration) {
+        val msisdn = app.store.activeMsisdnHint() ?: return
+        val groups = LinkedHashMap(packagesByCategory)
+        val offers = bestOffers
+        val favs = ArrayList(favoriteKeys)
+        val srvFavs = serverFavorites
+        launch(
+            work = {
+                val merged = JSONArray()
+                for (group in groups.values) for (pkg in group) merged.put(pkg)
+                JSONObject()
+                    .put("bestOffers", JSONArray(offers))
+                    .put("availablePackages", merged)
+                    .put("categories", JSONArray(groups.keys))
+                    .put("favoriteKeys", JSONArray(favs))
+                    .put("serverFavorites", JSONArray(srvFavs))
+                    .toString()
+            },
+            onSuccess = { json ->
+                if (expectedGen == fetchGeneration && app.store.activeMsisdnHint() == msisdn) {
+                    app.store.writeEncodedCache(msisdn, "plans_all", json)
+                }
+            },
+            onError = { /* Keep the last usable cache. */ },
+        )
+    }
+
+    private fun toggleFavoritePack(
+        pkg: JSONObject,
+        tappedIcon: android.widget.ImageView? = null,
+        cardInFavTab: View? = null,
+    ) {
+        val keys = packKeys(pkg)
+        val canonical = keys.firstOrNull() ?: return
+        if (canonical in togglingFavKeys) return
+
+        val wasFav = isFavorite(pkg)
+        val nowFav = !wasFav
+        togglingFavKeys.add(canonical)
+
+        fun applyLocal(fav: Boolean) {
+            if (fav) {
+                for (k in keys) favoriteKeys.add(k)
+            } else {
+                for (k in keys) favoriteKeys.remove(k)
+                if (serverFavorites.isNotEmpty()) {
+                    serverFavorites = serverFavorites.filterNot { srv ->
+                        packKeys(srv).any { it in keys }
+                    }
+                }
+            }
+            for (list in packagesByCategory.values) {
+                for (item in list) {
+                    if (packKeys(item).any { it in keys }) item.put("favorite", fav)
+                }
+            }
+            for (item in bestOffers) {
+                if (packKeys(item).any { it in keys }) item.put("favorite", fav)
+            }
+            for ((iv, binding) in heartButtons) {
+                if (packKeys(binding.pkg).any { it in keys }) {
+                    syncHeartIcon(iv, fav, animate = (iv === tappedIcon), ring = binding.ring)
+                }
+            }
+        }
+
+        val copies = matchingCatalogCopies(pkg)
+        val serverFavCopies = copies.filter { it.optBoolean("favorite", false) }
+        val primaryPack = copies.first()
+        applyLocal(nowFav)
+        if (!nowFav && cardInFavTab != null && !isOverlayMode() && selectedTab == FAVORITES_TAB) {
+            val favPage = tabPages[FAVORITES_TAB]
+            if (favPage != null) {
+                favPage.visibleCount = (favPage.visibleCount - 1).coerceAtLeast(0)
+                val remaining = favPage.visibleCount
+                favPage.countLabelView?.text = "$remaining pack${if (remaining == 1) "" else "s"}"
+                Anim.collapse(cardInFavTab, 200L)
+                if (remaining == 0) {
+                    cardInFavTab.postDelayed({
+                        if (selectedTab == FAVORITES_TAB && !isOverlayMode()) renderPage(favPage)
+                    }, 210L)
+                }
+            }
+        } else {
+            invalidatePage(FAVORITES_TAB)
+        }
+
+        launch(
+            work = {
+                app.auth.authenticated { acc ->
+                    if (nowFav) {
+                        val resp = AccountApi.toggleFavorite(acc, primaryPack)
+                        AccountApi.parseToggleFavoriteResult(resp) ?: true
+                    } else {
+                        // Cross-category packs (e.g. Rs. 30 in GSM_DATA & GSM_VOICE) can hold
+                        // separate server favorite rows per categoryName; remove every active one.
+                        val targets = if (serverFavCopies.isNotEmpty()) serverFavCopies else listOf(primaryPack)
+                        var finalState: Boolean? = false
+                        for (t in targets) {
+                            val r = AccountApi.toggleFavorite(acc, t)
+                            if (AccountApi.parseToggleFavoriteResult(r) == true) {
+                                // That category didn't have a row yet so toggling created one; undo it.
+                                AccountApi.toggleFavorite(acc, t)
+                            }
+                        }
+                        if (serverFavCopies.isEmpty() && copies.size > 1) {
+                            for (extra in copies.drop(1)) {
+                                val r = AccountApi.toggleFavorite(acc, extra)
+                                if (AccountApi.parseToggleFavoriteResult(r) == true) {
+                                    AccountApi.toggleFavorite(acc, extra)
+                                }
+                            }
+                        }
+                        finalState
+                    }
+                }
+            },
+            onSuccess = { serverFav ->
+                togglingFavKeys.remove(canonical)
+                if (serverFav != null && serverFav != nowFav) {
+                    applyLocal(serverFav)
+                    invalidatePage(FAVORITES_TAB)
+                }
+                persistCatalogCacheAsync()
+            },
+            onError = { err ->
+                togglingFavKeys.remove(canonical)
+                applyLocal(wasFav)
+                invalidatePage(FAVORITES_TAB)
+                Ui.toast(ctx, err.message ?: "Failed to update favorite")
+            },
+        )
+    }
+
     private fun fetchPlans(fromSwipe: Boolean) {
         val acc = app.store.activeAccount()
         if (acc == null) {
@@ -325,40 +543,28 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
         if (fromSwipe || !hasCachedContent) {
             loadedTabs.clear()
         }
-        var pendingStreams = 2 // 1 for Best Offer + 1 for queryCategories (expands when categories arrive)
+        var pendingStreams = 3 // 1: Best Offer, 2: queryCategories, 3: Favorites
         var anyError: Throwable? = null
-
-        fun persistMergedCache() {
-            // Responses are read-only after publication. Snapshot the category map before
-            // encoding on IO, then commit only if this screen and refresh are still current.
-            val groups = LinkedHashMap(packagesByCategory)
-            val offers = bestOffers
-            launch(
-                work = {
-                    val merged = JSONArray()
-                    for (group in groups.values) for (pkg in group) merged.put(pkg)
-                    JSONObject()
-                        .put("bestOffers", JSONArray(offers))
-                        .put("availablePackages", merged)
-                        .put("categories", JSONArray(groups.keys))
-                        .toString()
-                },
-                onSuccess = { json ->
-                    if (gen == fetchGeneration && app.store.activeMsisdnHint() == acc.msisdn)
-                        app.store.writeEncodedCache(acc.msisdn, "plans_all", json)
-                },
-                onError = { /* Keep the last usable cache. */ },
-            )
-        }
+        // Accumulates server favorites from BOTH `/v1.0/favorite/fetch` and each
+        // category's `availablePackages[*].favorite` flag (Ncell's `/favorite/fetch`
+        // omits some favorited packs that `/product/category-plans` still flags `favorite: true`).
+        val freshFavoriteKeys = LinkedHashSet<String>()
+        var anyFavSourceSucceeded = false
 
         fun onStreamFinished() {
             if (gen != fetchGeneration) return
             pendingStreams--
             if (pendingStreams <= 0) {
+                if (anyFavSourceSucceeded && togglingFavKeys.isEmpty()) {
+                    favoriteKeys.clear()
+                    favoriteKeys.addAll(freshFavoriteKeys)
+                    syncVisibleHearts()
+                    invalidatePage(FAVORITES_TAB)
+                }
                 syncStrip.setSyncing(false)
                 if (fromSwipe) finishAllSwipes()
                 if (packagesByCategory.values.any { it.isNotEmpty() } || bestOffers.isNotEmpty()) {
-                    persistMergedCache()
+                    persistCatalogCacheAsync(gen)
                 } else if (anyError != null) {
                     val targetBox = if (isOverlayMode()) overlayListBox else tabPages[selectedTab]?.listBox ?: overlayListBox
                     targetBox.removeAllViews()
@@ -382,6 +588,7 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
                 bestOffers = list
                 loadedTabs.add("Best Offer")
                 invalidatePage("Best Offer")
+                invalidatePage(FAVORITES_TAB)
                 if (isOverlayMode()) renderOverlay()
                 onStreamFinished()
             },
@@ -394,11 +601,40 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
             },
         )
 
+        // Stream 3: Server-synced Favorites in parallel immediately
+        launch(
+            work = {
+                val resp = app.auth.authenticated { AccountApi.favorites(it) }
+                val keys = AccountApi.extractFavoriteKeys(resp)
+                val list = jsonArrayToList(AccountApi.extractFavoriteList(resp))
+                keys to list
+            },
+            onSuccess = { (keys, list) ->
+                if (gen != fetchGeneration) return@launch
+                anyFavSourceSucceeded = true
+                freshFavoriteKeys.addAll(keys)
+                if (togglingFavKeys.isEmpty()) {
+                    favoriteKeys.addAll(keys)
+                    serverFavorites = list
+                }
+                loadedTabs.add(FAVORITES_TAB)
+                syncVisibleHearts()
+                invalidatePage(FAVORITES_TAB)
+                onStreamFinished()
+            },
+            onError = {
+                if (gen != fetchGeneration) return@launch
+                loadedTabs.add(FAVORITES_TAB)
+                invalidatePage(FAVORITES_TAB)
+                onStreamFinished()
+            },
+        )
+
         // Stream 2: Fetch category IDs, then fan out DATA & VOICE, VOICE, SMS independently
         launch(
             work = {
                 val cats = app.auth.authenticated { AccountApi.queryCategories(it) }
-                data class CatTarget(val catId: Long, val tagId: Long, val displayName: String)
+                data class CatTarget(val catId: Long, val tagId: Long, val apiName: String, val displayName: String)
                 val targets = ArrayList<CatTarget>()
                 val seen = HashSet<Long>()
                 for (i in 0 until cats.length()) {
@@ -426,7 +662,7 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
                             break
                         }
                     }
-                    targets.add(CatTarget(catId, tagId, display))
+                    targets.add(CatTarget(catId, tagId, name, display))
                 }
                 targets
             },
@@ -435,6 +671,7 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
                 if (targets.isNotEmpty()) {
                     val newCats = mutableListOf("Best Offer")
                     for (t in targets) if (!newCats.contains(t.displayName)) newCats.add(t.displayName)
+                    if (!newCats.contains(FAVORITES_TAB)) newCats.add(FAVORITES_TAB)
                     newCats.sortBy(::categoryOrder)
                     if (newCats != categories) {
                         categories = newCats
@@ -457,6 +694,7 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
                                     pkg.apply {
                                         put("categoryId", target.tagId)
                                         put("categoryName", target.displayName)
+                                        put("apiCategoryName", target.apiName)
                                     }
                                     list.add(pkg)
                                 }
@@ -465,8 +703,21 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
                             onSuccess = { list ->
                                 if (gen != fetchGeneration) return@launch
                                 packagesByCategory[target.displayName] = list
+                                anyFavSourceSucceeded = true
+                                var foundCatFavs = false
+                                for (pkg in list) {
+                                    if (pkg.optBoolean("favorite", false)) {
+                                        AccountApi.collectPackKeys(pkg, freshFavoriteKeys)
+                                        if (togglingFavKeys.isEmpty()) {
+                                            AccountApi.collectPackKeys(pkg, favoriteKeys)
+                                        }
+                                        foundCatFavs = true
+                                    }
+                                }
                                 loadedTabs.add(target.displayName)
                                 invalidatePage(target.displayName)
+                                if (foundCatFavs) syncVisibleHearts()
+                                invalidatePage(FAVORITES_TAB)
                                 if (isOverlayMode()) renderOverlay()
                                 onStreamFinished()
                             },
@@ -498,6 +749,22 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
         jsonArrayToList(json.optJSONArray("availablePackages"))
             .groupByTo(packagesByCategory) { it.str("categoryName") }
         packagesByCategory.remove("")
+        favoriteKeys.clear()
+        val favKeyArr = json.optJSONArray("favoriteKeys")
+        if (favKeyArr != null) {
+            for (i in 0 until favKeyArr.length()) {
+                val k = favKeyArr.optString(i).trim()
+                if (k.isNotEmpty()) favoriteKeys.add(k)
+            }
+        }
+        serverFavorites = jsonArrayToList(json.optJSONArray("serverFavorites"))
+        for (sf in serverFavorites) AccountApi.collectPackKeys(sf, favoriteKeys)
+        for (list in packagesByCategory.values) {
+            for (pkg in list) {
+                if (pkg.optBoolean("favorite", false)) AccountApi.collectPackKeys(pkg, favoriteKeys)
+            }
+        }
+
         val cats = mutableListOf("Best Offer")
         val catArr = json.optJSONArray("categories")
         if (catArr != null && catArr.length() > 0) {
@@ -508,7 +775,8 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
         } else {
             for (c in packagesByCategory.keys) if (!cats.contains(c)) cats.add(c)
         }
-        if (cats.size > 1) categories = cats.sortedBy(::categoryOrder).distinct()
+        if (!cats.contains(FAVORITES_TAB)) cats.add(FAVORITES_TAB)
+        if (cats.size > 2) categories = cats.sortedBy(::categoryOrder).distinct()
         loadedTabs.addAll(categories)
         if (selectedTab !in categories) selectedTab = categories.getOrElse(1) { "Best Offer" }
         setupTabs()
@@ -549,6 +817,7 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
             if (newIndex !in categories.indices) return@setTabs
             val targetCat = categories[newIndex]
             selectedTab = targetCat
+            if (initialCategory == null) Ui.saveTabStr(ctx, "packs_tab", targetCat)
             ensurePageRendered(targetCat)
             tabPager.setCurrentPage(newIndex, animate = true, notify = false)
             updateHeaderButtons()
@@ -588,10 +857,37 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
         renderCurrentView()
     }
 
-    private fun currentCategoryPackages(tab: String = selectedTab): List<JSONObject> =
-        if (tab == "Best Offer") bestOffers
-        else packagesByCategory[tab] ?: packagesByCategory.entries
+    private fun favoritePackages(): List<JSONObject> {
+        if (favoriteKeys.isEmpty() && serverFavorites.isEmpty()) return emptyList()
+        val out = ArrayList<JSONObject>()
+        val seen = HashSet<String>()
+        fun addIfFav(pkg: JSONObject) {
+            if (!isFavorite(pkg)) return
+            val keys = packKeys(pkg)
+            if (keys.isNotEmpty() && keys.any { it in seen }) return
+            val fallback = "${packTitle(pkg)}_${packPriceFormatted(pkg)}"
+            if (keys.isEmpty() && !seen.add(fallback)) return
+            for (k in keys) seen.add(k)
+            out.add(pkg)
+        }
+        for (cat in categories) {
+            if (cat != "Best Offer" && cat != FAVORITES_TAB) {
+                for (pkg in currentCategoryPackages(cat)) addIfFav(pkg)
+            }
+        }
+        for (pkg in bestOffers) addIfFav(pkg)
+        for (pkg in serverFavorites) {
+            if (packTitle(pkg).isNotEmpty() && packPriceNum(pkg) > 0.0) addIfFav(pkg)
+        }
+        return out
+    }
+
+    private fun currentCategoryPackages(tab: String = selectedTab): List<JSONObject> = when (tab) {
+        "Best Offer" -> bestOffers
+        FAVORITES_TAB -> favoritePackages()
+        else -> packagesByCategory[tab] ?: packagesByCategory.entries
             .firstOrNull { it.key.equals(tab, ignoreCase = true) }?.value.orEmpty()
+    }
 
     private fun buildActiveFilterChips(forTab: String): List<Pair<String, () -> Unit>> {
         val activeChips = ArrayList<Pair<String, () -> Unit>>()
@@ -633,7 +929,11 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
         return activeChips
     }
 
-    private fun buildMetaRow(forTab: String, countLabel: String): View {
+    private fun buildMetaRow(
+        forTab: String,
+        countLabel: String,
+        onCountView: ((TextView) -> Unit)? = null,
+    ): View {
         val activeChips = buildActiveFilterChips(forTab)
         return Ui.hBox(ctx, Gravity.CENTER_VERTICAL).apply {
             setPadding(Theme.dp(ctx, 2f), 0, Theme.dp(ctx, 2f), Theme.dp(ctx, 8f))
@@ -668,15 +968,15 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
                     },
                 )
             }
-            addView(
-                Ui.tv(ctx, countLabel, 12.5f, Theme.TEXT_SECONDARY, weight = FontWeight.MEDIUM).apply {
-                    isSingleLine = true
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                    )
-                },
-            )
+            val countTv = Ui.tv(ctx, countLabel, 12.5f, Theme.TEXT_SECONDARY, weight = FontWeight.MEDIUM).apply {
+                isSingleLine = true
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
+            }
+            onCountView?.invoke(countTv)
+            addView(countTv)
         }
     }
 
@@ -691,7 +991,7 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
         }
         addAll(bestOffers)
         for (cat in categories) {
-            if (cat != "Best Offer") addAll(currentCategoryPackages(cat))
+            if (cat != "Best Offer" && cat != FAVORITES_TAB) addAll(currentCategoryPackages(cat))
         }
         return out
     }
@@ -737,9 +1037,15 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
 
     private fun renderPageCards(page: TabPage) {
         page.listBox.removeAllViews()
+        page.countLabelView = null
+        page.visibleCount = 0
         page.scroll.setBackgroundColor(Theme.PAGE_BG)
         val source = currentCategoryPackages(page.category)
-        if (source.isEmpty() && page.category !in loadedTabs) {
+        val waitingForCatalogFavs = page.category == FAVORITES_TAB &&
+            source.isEmpty() &&
+            favoriteKeys.isNotEmpty() &&
+            loadedTabs.size < categories.size
+        if (waitingForCatalogFavs || (source.isEmpty() && page.category !in loadedTabs)) {
             page.listBox.addView(Ui.spinnerView(ctx, minHeightDp = 220f))
             return
         }
@@ -758,7 +1064,7 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
             val hasFilters = sortMode != SortMode.DEFAULT ||
                 minPriceFilter != null || maxPriceFilter != null ||
                 (page.category.equals("VOICE", true) && voiceFilter != null)
-            if (hasFilters) {
+            if (hasFilters && source.isNotEmpty()) {
                 page.listBox.addView(buildMetaRow(page.category, "0 of ${source.size} pack${if (source.size == 1) "" else "s"}"))
                 page.listBox.addView(Ui.emptyView(ctx, "No packs match your filters", "Reset Filters") {
                     voiceFilter = null
@@ -770,6 +1076,22 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
                     markAllPagesDirty()
                     renderCurrentView()
                 })
+            } else if (page.category == FAVORITES_TAB) {
+                page.listBox.addView(
+                    Ui.emptyView(
+                        ctx,
+                        "No favorite packs yet.\nTap the heart on any pack to save it here.",
+                        "Browse Packs",
+                    ) {
+                        val targetIdx = categories.indexOf("DATA & VOICE").takeIf { it >= 0 } ?: 0
+                        selectedTab = categories[targetIdx]
+                        if (initialCategory == null) Ui.saveTabStr(ctx, "packs_tab", selectedTab)
+                        ensurePageRendered(selectedTab)
+                        tabBar.select(targetIdx, animate = true, notify = false)
+                        tabPager.setCurrentPage(targetIdx, animate = true, notify = false)
+                        updateHeaderButtons()
+                    },
+                )
             } else {
                 page.listBox.addView(Ui.emptyView(ctx, "No packs found in ${displayTabName(page.category)}"))
             }
@@ -778,13 +1100,15 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
 
         val shownCount = sorted.size
         val totalCount = source.size
+        page.visibleCount = shownCount
         val countLabel = if (shownCount < totalCount) {
             "$shownCount of $totalCount pack${if (totalCount == 1) "" else "s"}"
         } else {
             "$totalCount pack${if (totalCount == 1) "" else "s"}"
         }
-        page.listBox.addView(buildMetaRow(page.category, countLabel))
-        page.listBox.addCards(sorted, 10f, ::buildPackCard)
+        page.listBox.addView(buildMetaRow(page.category, countLabel) { page.countLabelView = it })
+        val isFavTab = page.category == FAVORITES_TAB
+        page.listBox.addCards(sorted, 10f) { pkg -> buildPackCard(pkg, inFavoritesTab = isFavTab) }
     }
 
     private fun renderOverlay() {
@@ -823,7 +1147,7 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
         val count = sorted.size
         val label = "$count result${if (count == 1) "" else "s"}"
         overlayListBox.addView(buildMetaRow(selectedTab, label))
-        overlayListBox.addCards(sorted, 10f, ::buildPackCard)
+        overlayListBox.addCards(sorted, 10f) { pkg -> buildPackCard(pkg, inFavoritesTab = false) }
     }
 
     private fun hasActiveFilterOrSort(): Boolean =
@@ -854,8 +1178,41 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
         super.onDestroy()
     }
 
-    /** Clean, compact, zero-redundancy Pack Card: whole card opens details, crisp Buy CTA. */
-    private fun buildPackCard(pkg: JSONObject): View {
+    private fun buildHeartToggle(pkg: JSONObject, cardInFavTab: View? = null): View? {
+        if (canonicalFavKey(pkg).isEmpty()) return null
+        val ring = View(ctx).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.TRANSPARENT)
+                setStroke(Theme.dp(ctx, 1.5f).coerceAtLeast(2), HEART_ACTIVE_COLOR)
+            }
+            visibility = View.GONE
+        }
+        val icon = android.widget.ImageView(ctx).apply {
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+        }
+        heartButtons[icon] = HeartBinding(pkg, ring)
+        syncHeartIcon(icon, isFavorite(pkg), animate = false, ring = ring)
+        return FrameLayout(ctx).apply {
+            val sz = Theme.dp(ctx, 30f)
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                marginStart = Theme.dp(ctx, 4f)
+            }
+            background = Theme.ripple(Theme.circle(ctx, Color.TRANSPARENT))
+            isClickable = true
+            isFocusable = true
+            Ui.attachPressScale(this)
+            setOnClickListener { toggleFavoritePack(pkg, tappedIcon = icon, cardInFavTab = cardInFavTab) }
+            val ringSz = Theme.dp(ctx, 22f)
+            addView(ring, FrameLayout.LayoutParams(ringSz, ringSz, Gravity.CENTER))
+            addView(icon, FrameLayout.LayoutParams(Theme.dp(ctx, 17f), Theme.dp(ctx, 17f), Gravity.CENTER))
+        }
+    }
+
+    /** Clean, compact, zero-redundancy Pack Card: whole card opens details, crisp Buy CTA + heart toggle. */
+    private fun buildPackCard(pkg: JSONObject, inFavoritesTab: Boolean = false): View {
         val title = cleanPackTitle(pkg)
         val rawBadge = pkg.optJSONObject("displayInfo").str("offerName")
             .takeIf { it.isNotEmpty() && !it.equals(title, ignoreCase = true) && !it.equals("Best Offer", ignoreCase = true) }
@@ -872,9 +1229,10 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
             Ui.attachPressScale(this)
             setOnClickListener { showPackDetailSheet(pkg) }
         }
+        val heartBtn = buildHeartToggle(pkg, cardInFavTab = if (inFavoritesTab) card else null)
 
-        // Row 1: Offer badge (if any) + Pack title
-        val longBadge = !offerBadge.isNullOrEmpty() && (offerBadge.length > 20 || offerBadge.length + title.length > 42)
+        // Row 1: Offer badge (if any) + Pack title + Favorite heart
+        val longBadge = !offerBadge.isNullOrEmpty() && (offerBadge.length > 20 || offerBadge.length + title.length > 38)
         fun makeBadgeView(badge: String): TextView {
             val isCashback = badge.contains("cash", true) || badge.contains("फिर्ता")
             val badgeBg = if (isCashback) 0xFFFCE8F2.toInt() else 0xFFF2E9FB.toInt()
@@ -886,12 +1244,17 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
         }
         if (longBadge) {
             card.addView(Ui.hBox(ctx, Gravity.CENTER_VERTICAL).apply {
+                clipChildren = false
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 addView(makeBadgeView(offerBadge!!))
+                addView(Ui.weightSpacer(ctx))
+                if (heartBtn != null) addView(heartBtn)
             })
-            card.addView(Ui.spacer(ctx, 5f))
+            card.addView(Ui.spacer(ctx, 4f))
             card.addView(Ui.tv(ctx, title, 13.5f, 0xFF4B505E.toInt(), weight = FontWeight.MEDIUM, maxLines = 1))
         } else {
             val topRow = Ui.hBox(ctx, Gravity.CENTER_VERTICAL).apply {
+                clipChildren = false
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 if (!offerBadge.isNullOrEmpty()) {
                     addView(makeBadgeView(offerBadge))
@@ -900,6 +1263,7 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
                 addView(Ui.tv(ctx, title, 13.5f, 0xFF4B505E.toInt(), weight = FontWeight.MEDIUM, maxLines = 1).apply {
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 })
+                if (heartBtn != null) addView(heartBtn)
             }
             card.addView(topRow)
         }
@@ -1006,7 +1370,11 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
 
     private fun parseAccounts(pkg: JSONObject): List<MetricCol> = Companion.parseAccounts(pkg)
 
-    private fun showPackDetailSheet(pkg: JSONObject) = Companion.showPackDetailSheet(app, pkg)
+    private fun showPackDetailSheet(pkg: JSONObject) = Companion.showPackDetailSheet(
+        app = app,
+        pkg = pkg,
+        buildHeartAction = { buildHeartToggle(pkg) },
+    )
 
     private fun packPrecedence(pkg: JSONObject): Int {
         val catId = pkg.optLong("categoryId", -1L)
@@ -1201,7 +1569,15 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
     }
 
     companion object {
-        internal fun showPackDetailSheet(app: AppNavigator, pkg: JSONObject) {
+        private const val FAVORITES_TAB = "Favorites"
+        private const val HEART_ACTIVE_COLOR = 0xFFE53955.toInt()
+        private const val HEART_IDLE_COLOR = 0xFFB0AAB8.toInt()
+
+        internal fun showPackDetailSheet(
+            app: AppNavigator,
+            pkg: JSONObject,
+            buildHeartAction: (() -> View?)? = null,
+        ) {
             val ctx = app.ctx
             val title = cleanPackTitle(pkg)
             val priceText = packPriceFormatted(pkg)
@@ -1263,6 +1639,10 @@ class PacksScreen(app: AppNavigator, private val initialCategory: String? = null
                                             background = Theme.roundRect(ctx, Theme.WHITE, 8f, 0xFFE6E0F0.toInt(), 1f)
                                             setPadding(Theme.dp(ctx, 9f), Theme.dp(ctx, 4f), Theme.dp(ctx, 9f), Theme.dp(ctx, 4f))
                                         })
+                                    }
+                                    buildHeartAction?.invoke()?.let { heart ->
+                                        addView(Ui.weightSpacer(ctx))
+                                        addView(heart)
                                     }
                                 })
                                 if (accounts.isNotEmpty()) {
