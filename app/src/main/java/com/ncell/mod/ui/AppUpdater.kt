@@ -1,17 +1,26 @@
 package com.ncell.mod.ui
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 import com.ncell.mod.core.Async
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -19,26 +28,42 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Ultra-fast, zero-dependency GitHub Releases update checker for ncell-lite.
- * - Uses conditional ETag (`If-None-Match`) so 304 responses cost 0 bytes & 0 rate-limit quota.
- * - Background checks are throttled (6h) and strictly run after first-frame draw.
- * - Manual checks bypass throttle and report up-to-date or available updates cleanly.
+ * Ultra-fast, zero-dependency GitHub Releases updater & in-app PackageInstaller for ncell-lite.
+ * - Conditional ETag (`If-None-Match`) checks cost 0 bytes & 0 rate-limit quota on 304.
+ * - Single-pass HTTPS streaming directly into `PackageInstaller.Session` with on-the-fly
+ *   SHA-256 verification against `SHA256SUMS` (zero temp APK copy on disk).
+ * - Post-update "What's New" sheet shown once on first launch after upgrading.
  */
 object AppUpdater {
     private const val REPO = "rohityadav-sas/ncell-lite"
     private const val LATEST_API = "https://api.github.com/repos/$REPO/releases/latest"
+    private const val TAG_API_PREFIX = "https://api.github.com/repos/$REPO/releases/tags/"
     private const val RELEASES_URL = "https://github.com/$REPO/releases/latest"
     private const val PREFS_NAME = "ncell_mod_prefs"
     private const val KEY_ETAG = "upd_etag"
     private const val KEY_CHECKED_AT = "upd_checked_at"
     private const val KEY_CACHED_JSON = "upd_cached_json"
     private const val KEY_DISMISSED_TAG = "upd_dismissed_tag"
+    private const val KEY_LAST_SEEN_VER = "upd_last_seen_ver"
+    private const val KEY_PENDING_PERM_AT = "upd_pending_perm_at"
     private const val CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
-    private const val CONNECT_TIMEOUT_MS = 5_000
-    private const val READ_TIMEOUT_MS = 6_000
+    private const val CONNECT_TIMEOUT_MS = 6_000
+    private const val READ_TIMEOUT_MS = 15_000
+    private const val MAX_APK_BYTES = 20L * 1024L * 1024L
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val installBusy = AtomicBoolean(false)
+
+    @Volatile
+    private var activeStatusListener: ((Int, String?) -> Unit)? = null
+
+    @Volatile
+    private var pendingPermissionResume: (() -> Unit)? = null
 
     data class ReleaseInfo(
         val tag: String,
@@ -47,23 +72,27 @@ object AppUpdater {
         val apkUrl: String,
         val apkName: String,
         val apkBytes: Long,
+        val sha256Url: String,
         val htmlUrl: String,
     ) {
         val displayVersion: String
             get() = if (tag.startsWith("v", ignoreCase = true)) tag else "v$tag"
 
         val formattedSize: String
-            get() = when {
-                apkBytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", apkBytes / (1024.0 * 1024.0))
-                apkBytes >= 1024L -> "${(apkBytes + 512L) / 1024L} KB"
-                else -> ""
-            }
+            get() = formatBytes(apkBytes)
     }
 
     sealed class CheckResult {
         data class UpdateAvailable(val release: ReleaseInfo, val currentVersion: String) : CheckResult()
         data class UpToDate(val currentVersion: String, val latestTag: String) : CheckResult()
         data class Failed(val message: String) : CheckResult()
+    }
+
+    private fun formatBytes(bytes: Long): String = when {
+        bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> "${(bytes + 512L) / 1024L} KB"
+        bytes > 0L -> "$bytes B"
+        else -> ""
     }
 
     fun currentVersion(ctx: Context): String = try {
@@ -111,6 +140,113 @@ object AppUpdater {
         return 0
     }
 
+    /** Called from MainActivity.onResume() to auto-continue download right after unknown-sources toggle. */
+    fun onHostResume(ctx: Context) {
+        val resumeAction = pendingPermissionResume ?: return
+        if (canInstallPackages(ctx)) {
+            pendingPermissionResume = null
+            resumeAction()
+        }
+    }
+
+    internal fun onInstallStatus(status: Int, message: String?) {
+        mainHandler.post {
+            if (status != PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                installBusy.set(false)
+            }
+            activeStatusListener?.invoke(status, message)
+        }
+    }
+
+    /**
+     * Checks whether the installed app version just increased since last launch.
+     * - First install: records current version silently without showing a popup.
+     * - Upgraded: shows a crisp one-time "What's New" sheet (0ms from cache if updated in-app,
+     *   or via a single lightweight tag lookup if updated externally).
+     */
+    fun checkAndShowWhatsNew(app: AppNavigator, isAlive: () -> Boolean = { true }): Boolean {
+        val appCtx = app.ctx.applicationContext
+        if (app.store.activeMsisdnHint() == null) return false
+        val cur = currentVersion(appCtx)
+        val p = prefs(appCtx)
+        val lastSeen = p.getString(KEY_LAST_SEEN_VER, null)?.trim().orEmpty()
+        if (lastSeen.isEmpty()) {
+            val upgradedFromOlder = try {
+                @Suppress("DEPRECATION")
+                val pi = appCtx.packageManager.getPackageInfo(appCtx.packageName, 0)
+                pi.lastUpdateTime > pi.firstInstallTime
+            } catch (_: Throwable) {
+                false
+            }
+            if (!upgradedFromOlder) {
+                p.edit().putString(KEY_LAST_SEEN_VER, cur).apply()
+                return false
+            }
+        } else if (compareSemver(cur, lastSeen) <= 0) {
+            if (lastSeen != cur) p.edit().putString(KEY_LAST_SEEN_VER, cur).apply()
+            // If Android restarted the process right after the user enabled "Allow from this source",
+            // automatically reopen the Update sheet so they don't have to hunt for it.
+            val permAt = p.getLong(KEY_PENDING_PERM_AT, 0L)
+            if (permAt > 0L && System.currentTimeMillis() - permAt < 120_000L && canInstallPackages(appCtx)) {
+                p.edit().remove(KEY_PENDING_PERM_AT).apply()
+                val cachedUpd = cachedAvailableUpdate(appCtx)
+                if (cachedUpd != null && isAlive()) {
+                    showUpdateSheet(app, cachedUpd)
+                    return true
+                }
+            }
+            return false
+        }
+        // Mark seen immediately so the dialog never repeats on subsequent launches.
+        p.edit()
+            .putString(KEY_LAST_SEEN_VER, cur)
+            .remove(KEY_DISMISSED_TAG)
+            .apply()
+
+        val cached = readCachedRelease(appCtx)
+        if (cached != null && compareSemver(cached.tag, cur) == 0) {
+            if (isAlive()) showWhatsNewSheet(app, cached)
+            return true
+        }
+
+        // Updated externally (e.g. browser/ADB): fetch release notes for this tag once in background.
+        val tag = if (cur.startsWith("v", ignoreCase = true)) cur else "v$cur"
+        Async.run(
+            work = { fetchReleaseByTag(cur, tag) },
+            onSuccess = { fetched ->
+                if (!isAlive()) return@run
+                val info = fetched ?: ReleaseInfo(
+                    tag = tag,
+                    title = tag,
+                    notes = "",
+                    apkUrl = RELEASES_URL,
+                    apkName = "",
+                    apkBytes = 0L,
+                    sha256Url = "",
+                    htmlUrl = "https://github.com/$REPO/releases/tag/$tag",
+                )
+                showWhatsNewSheet(app, info)
+            },
+            onError = {
+                if (!isAlive()) return@run
+                showWhatsNewSheet(
+                    app,
+                    ReleaseInfo(
+                        tag = tag,
+                        title = tag,
+                        notes = "",
+                        apkUrl = RELEASES_URL,
+                        apkName = "",
+                        apkBytes = 0L,
+                        sha256Url = "",
+                        htmlUrl = "https://github.com/$REPO/releases/tag/$tag",
+                    ),
+                )
+            },
+        )
+        return true
+    }
+
     /**
      * Checks GitHub Releases on a background thread.
      * When [force] is false, returns cached data immediately if checked within 6 hours.
@@ -146,7 +282,7 @@ object AppUpdater {
         val conn = (URL(LATEST_API).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
+            readTimeout = 6_000
             instanceFollowRedirects = true
             useCaches = false
             setRequestProperty("Accept", "application/vnd.github+json")
@@ -176,8 +312,7 @@ object AppUpdater {
             val raw = conn.inputStream.use { stream ->
                 BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).readText()
             }
-            val json = JSONObject(raw)
-            val info = parseRelease(json)
+            val info = parseRelease(JSONObject(raw))
                 ?: return CheckResult.Failed("Invalid release data from GitHub")
             val newEtag = conn.getHeaderField("ETag")?.trim().orEmpty()
             p.edit().apply {
@@ -196,6 +331,28 @@ object AppUpdater {
         }
     }
 
+    private fun fetchReleaseByTag(currentVer: String, tag: String): ReleaseInfo? {
+        val conn = (URL("$TAG_API_PREFIX$tag").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = 6_000
+            instanceFollowRedirects = true
+            useCaches = false
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", "ncell-lite/$currentVer")
+            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+        }
+        return try {
+            if (conn.responseCode !in 200..299) return null
+            val raw = conn.inputStream.use { stream ->
+                BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).readText()
+            }
+            parseRelease(JSONObject(raw))
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun parseRelease(json: JSONObject): ReleaseInfo? {
         val tag = json.optString("tag_name").trim()
         if (tag.isEmpty()) return null
@@ -205,16 +362,19 @@ object AppUpdater {
         var apkUrl = ""
         var apkName = ""
         var apkBytes = 0L
+        var sha256Url = ""
         val assets = json.optJSONArray("assets")
         if (assets != null) {
             for (i in 0 until assets.length()) {
                 val a = assets.optJSONObject(i) ?: continue
                 val name = a.optString("name").trim()
-                if (name.endsWith(".apk", ignoreCase = true)) {
+                val dl = a.optString("browser_download_url").trim()
+                if (apkUrl.isEmpty() && name.endsWith(".apk", ignoreCase = true) && dl.isNotEmpty()) {
                     apkName = name
-                    apkUrl = a.optString("browser_download_url").trim()
+                    apkUrl = dl
                     apkBytes = a.optLong("size", 0L)
-                    break
+                } else if (sha256Url.isEmpty() && name.equals("SHA256SUMS", ignoreCase = true) && dl.isNotEmpty()) {
+                    sha256Url = dl
                 }
             }
         }
@@ -225,6 +385,7 @@ object AppUpdater {
             apkUrl = apkUrl.ifEmpty { htmlUrl },
             apkName = apkName,
             apkBytes = apkBytes,
+            sha256Url = sha256Url,
             htmlUrl = htmlUrl,
         )
     }
@@ -236,6 +397,7 @@ object AppUpdater {
         put("apkUrl", info.apkUrl)
         put("apkName", info.apkName)
         put("apkBytes", info.apkBytes)
+        put("sha256Url", info.sha256Url)
         put("htmlUrl", info.htmlUrl)
     }
 
@@ -252,6 +414,7 @@ object AppUpdater {
                 apkUrl = obj.optString("apkUrl", RELEASES_URL),
                 apkName = obj.optString("apkName", ""),
                 apkBytes = obj.optLong("apkBytes", 0L),
+                sha256Url = obj.optString("sha256Url", ""),
                 htmlUrl = obj.optString("htmlUrl", RELEASES_URL),
             )
         } catch (_: Throwable) {
@@ -262,11 +425,218 @@ object AppUpdater {
     private fun prefs(ctx: Context) =
         ctx.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    private fun canInstallPackages(ctx: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.O || ctx.packageManager.canRequestPackageInstalls()
+
+    private fun openUnknownSourcesSettings(ctx: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val intent = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${ctx.packageName}"),
+        )
+        if (ctx !is android.app.Activity) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            ctx.startActivity(intent)
+        } catch (_: Throwable) {
+            Ui.toast(ctx, "Enable 'Install unknown apps' for Ncell in Settings")
+        }
+    }
+
+    /** Follows HTTPS-only redirects safely (rejecting any downgrade to HTTP). */
+    private fun openHttpsGet(startUrl: String, userAgent: String): HttpURLConnection {
+        var current = startUrl.trim()
+        repeat(6) {
+            val url = URL(current)
+            if (!url.protocol.equals("https", ignoreCase = true)) {
+                throw IllegalStateException("Blocked insecure redirect")
+            }
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                instanceFollowRedirects = false
+                useCaches = false
+                setRequestProperty("User-Agent", userAgent)
+            }
+            val code = conn.responseCode
+            if (code in 300..399) {
+                val loc = conn.getHeaderField("Location")?.trim().orEmpty()
+                conn.disconnect()
+                if (loc.isEmpty()) throw IllegalStateException("Empty redirect location")
+                current = URL(url, loc).toString()
+            } else if (code in 200..299) {
+                return conn
+            } else {
+                conn.disconnect()
+                throw IllegalStateException("Download failed (HTTP $code)")
+            }
+        }
+        throw IllegalStateException("Too many redirects")
+    }
+
+    private fun fetchExpectedSha256(url: String, apkName: String, userAgent: String): String? {
+        if (url.isBlank()) return null
+        val conn = openHttpsGet(url, userAgent)
+        return try {
+            val text = conn.inputStream.use { stream ->
+                BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).readText()
+            }
+            var fallback: String? = null
+            for (rawLine in text.lines()) {
+                val parts = rawLine.trim().split(Regex("\\s+"))
+                val hash = parts.firstOrNull()?.lowercase(Locale.US).orEmpty()
+                if (hash.length != 64 || !hash.all { it in '0'..'9' || it in 'a'..'f' }) continue
+                val file = parts.getOrNull(1)?.trimStart('*').orEmpty()
+                if (apkName.isNotEmpty() && file.equals(apkName, ignoreCase = true)) return hash
+                if (fallback == null) fallback = hash
+            }
+            fallback
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * Streams the release APK directly from GitHub into a `PackageInstaller.Session`,
+     * verifying SHA-256 on the fly with zero temp files on disk, then commits to pop up
+     * Android's native system Update dialog.
+     */
+    private fun streamVerifyAndInstall(
+        ctx: Context,
+        info: ReleaseInfo,
+        cancelled: AtomicBoolean,
+        onStage: (phase: String, downloaded: Long, total: Long) -> Unit,
+    ) {
+        val appCtx = ctx.applicationContext
+        val ua = "ncell-lite/${currentVersion(appCtx)}"
+        if (!info.apkUrl.startsWith("https://", ignoreCase = true) || info.apkName.isEmpty()) {
+            throw IllegalStateException("Direct APK asset unavailable for this release")
+        }
+
+        val installer = appCtx.packageManager.packageInstaller
+        // Clean up any stale abandoned sessions from prior interrupted updates.
+        for (old in installer.mySessions) {
+            try {
+                installer.abandonSession(old.sessionId)
+            } catch (_: Throwable) {
+            }
+        }
+
+        // Persist release metadata so "What's New" renders at 0ms right after upgrade.
+        prefs(appCtx).edit().putString(KEY_CACHED_JSON, serializeRelease(info).toString()).apply()
+
+        onStage("Checking integrity…", 0L, info.apkBytes)
+        val expectedHash = try {
+            fetchExpectedSha256(info.sha256Url, info.apkName, ua)
+        } catch (_: Throwable) {
+            null
+        }
+        if (cancelled.get()) return
+
+        onStage("Downloading…", 0L, info.apkBytes)
+        val conn = openHttpsGet(info.apkUrl, ua)
+        var session: PackageInstaller.Session? = null
+        var sessionId = -1
+        try {
+            val contentLen = conn.contentLengthLong.takeIf { it > 0L } ?: info.apkBytes
+            if (contentLen > MAX_APK_BYTES) {
+                throw IllegalStateException("APK size exceeds safety limit")
+            }
+
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setAppPackageName(appCtx.packageName)
+                if (contentLen > 0L) setSize(contentLen)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    setInstallReason(PackageManager.INSTALL_REASON_USER)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    setPackageSource(PackageInstaller.PACKAGE_SOURCE_OTHER)
+                }
+            }
+            sessionId = installer.createSession(params)
+            val s = installer.openSession(sessionId)
+            session = s
+
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(16 * 1024)
+            var downloaded = 0L
+            var lastEmit = 0L
+
+            conn.inputStream.use { input ->
+                s.openWrite("base.apk", 0L, if (contentLen > 0L) contentLen else -1L).use { out ->
+                    while (true) {
+                        if (cancelled.get()) {
+                            s.abandon()
+                            return
+                        }
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        downloaded += n
+                        if (downloaded > MAX_APK_BYTES) {
+                            throw IllegalStateException("APK size exceeds safety limit")
+                        }
+                        digest.update(buf, 0, n)
+                        out.write(buf, 0, n)
+                        val now = SystemClock.uptimeMillis()
+                        if (now - lastEmit >= 45L) {
+                            lastEmit = now
+                            onStage("Downloading…", downloaded, contentLen)
+                        }
+                    }
+                    s.fsync(out)
+                }
+            }
+
+            if (downloaded <= 0L) throw IllegalStateException("Downloaded APK is empty")
+            onStage("Verifying SHA-256…", downloaded, downloaded)
+
+            if (expectedHash != null) {
+                val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!actual.equals(expectedHash, ignoreCase = true)) {
+                    throw IllegalStateException("APK integrity check failed (SHA-256 mismatch)")
+                }
+            }
+            if (cancelled.get()) {
+                s.abandon()
+                return
+            }
+
+            onStage("Opening installer…", downloaded, downloaded)
+            val callbackIntent = Intent(appCtx, UpdateInstallReceiver::class.java)
+            val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+            val pi = PendingIntent.getBroadcast(appCtx, sessionId, callbackIntent, piFlags)
+            s.commit(pi.intentSender)
+            s.close()
+            session = null
+        } catch (t: Throwable) {
+            try {
+                session?.abandon()
+            } catch (_: Throwable) {
+            }
+            if (sessionId >= 0) {
+                try {
+                    installer.abandonSession(sessionId)
+                } catch (_: Throwable) {
+                }
+            }
+            throw t
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     /** Extracts clean, human-readable bullet lines from GitHub Markdown release notes. */
     private fun parseHighlightBullets(markdown: String): List<String> {
         if (markdown.isBlank()) return emptyList()
-        val out = ArrayList<String>(6)
+        val out = ArrayList<String>(8)
         var inCodeBlock = false
+        val mdLink = Regex("\\[([^\\]]+)]\\([^)]+\\)")
         for (rawLine in markdown.lines()) {
             val line = rawLine.trim()
             if (line.startsWith("```")) {
@@ -280,25 +650,173 @@ object AppUpdater {
                 line.startsWith("• ") -> line.substring(2)
                 else -> continue
             }
+                .replace(mdLink, "$1")
                 .replace("**", "")
                 .replace("`", "")
                 .trim()
             if (stripped.isNotEmpty()) {
                 out.add(stripped)
-                if (out.size >= 6) break
+                if (out.size >= 8) break
             }
         }
         return out
     }
 
-    /** Clean, Ncell-themed Update Available bottom sheet. */
+    private fun buildNotesCard(ctx: Context, bullets: List<String>, heading: String = "What's New"): LinearLayout =
+        Ui.vBox(ctx).apply {
+            background = Theme.roundRect(ctx, 0xFFFAF7FD.toInt(), 14f, 0xFFE9DCF7.toInt(), 1f)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+            setPadding(Theme.dp(ctx, 16f), Theme.dp(ctx, 14f), Theme.dp(ctx, 16f), Theme.dp(ctx, 14f))
+            addView(Ui.tv(ctx, heading, 13.5f, Theme.PURPLE, weight = FontWeight.SEMIBOLD))
+            addView(Ui.spacer(ctx, 8f))
+            for ((i, line) in bullets.withIndex()) {
+                if (i > 0) addView(Ui.spacer(ctx, 6f))
+                addView(
+                    Ui.hBox(ctx, Gravity.TOP).apply {
+                        addView(
+                            View(ctx).apply {
+                                val dot = Theme.dp(ctx, 5f)
+                                layoutParams = LinearLayout.LayoutParams(dot, dot).apply {
+                                    topMargin = Theme.dp(ctx, 6.5f)
+                                    marginEnd = Theme.dp(ctx, 9f)
+                                }
+                                background = Theme.circle(ctx, Theme.PURPLE_LIGHT)
+                            },
+                        )
+                        addView(
+                            Ui.tv(ctx, line, 13f, Theme.TEXT_PRIMARY).apply {
+                                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                                setLineSpacing(Theme.dpF(ctx, 1.5f), 1f)
+                            },
+                        )
+                    },
+                )
+            }
+        }
+
+    /** Clean, Ncell-themed Update Available bottom sheet with direct in-app download & install. */
     fun showUpdateSheet(app: AppNavigator, info: ReleaseInfo, onLater: (() -> Unit)? = null) {
         val ctx = app.ctx
         val curVer = currentDisplayVersion(ctx)
         val bullets = parseHighlightBullets(info.notes)
+        val hasDirectApk = info.apkUrl.startsWith("https://", ignoreCase = true) && info.apkName.isNotEmpty()
 
         app.showBottomSheet("App Update") { dismiss ->
             val scroll = ScrollView(ctx).apply { isVerticalScrollBarEnabled = false }
+            val cancelled = AtomicBoolean(false)
+            var activeHandle: Async.CancelHandle? = null
+
+            lateinit var progressWrap: LinearLayout
+            lateinit var progressLabel: TextView
+            lateinit var progressPct: TextView
+            lateinit var progressBar: SlimProgressBar
+            lateinit var leftBtn: TextView
+            lateinit var primaryBtn: TextView
+
+            fun cleanupListeners() {
+                activeStatusListener = null
+                pendingPermissionResume = null
+            }
+
+            fun setIdleUi(errorMsg: String? = null) {
+                progressWrap.visibility = View.GONE
+                leftBtn.text = "Later"
+                primaryBtn.text = if (hasDirectApk) "Update Now" else "Download APK"
+                primaryBtn.isEnabled = true
+                primaryBtn.alpha = 1f
+                if (!errorMsg.isNullOrEmpty()) Ui.toast(ctx, errorMsg)
+            }
+
+            fun startDirectInstall() {
+                if (!hasDirectApk) {
+                    cleanupListeners()
+                    dismiss()
+                    openUrl(ctx, info.apkUrl)
+                    return
+                }
+                if (!canInstallPackages(ctx)) {
+                    prefs(ctx).edit().putLong(KEY_PENDING_PERM_AT, System.currentTimeMillis()).apply()
+                    pendingPermissionResume = {
+                        prefs(ctx).edit().remove(KEY_PENDING_PERM_AT).apply()
+                        startDirectInstall()
+                    }
+                    Ui.toast(ctx, "Enable 'Allow from this source' to install updates directly")
+                    openUnknownSourcesSettings(ctx)
+                    return
+                }
+                if (!installBusy.compareAndSet(false, true)) return
+                cancelled.set(false)
+                progressWrap.visibility = View.VISIBLE
+                progressLabel.text = "Starting download…"
+                progressPct.text = "0%"
+                progressBar.setProgress(0f)
+                leftBtn.text = "Cancel"
+                primaryBtn.text = "Updating…"
+                primaryBtn.isEnabled = false
+                primaryBtn.alpha = 0.72f
+
+                activeStatusListener = { status, message ->
+                    when (status) {
+                        PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                            progressLabel.text = "Confirm update in system prompt…"
+                            progressPct.text = "100%"
+                            progressBar.setProgress(1f)
+                        }
+                        PackageInstaller.STATUS_SUCCESS -> {
+                            cleanupListeners()
+                            dismiss()
+                            Ui.toast(ctx, "Updated to ${info.displayVersion}")
+                        }
+                        PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                            activeStatusListener = null
+                            setIdleUi()
+                        }
+                        else -> {
+                            activeStatusListener = null
+                            setIdleUi(message ?: "Update failed")
+                        }
+                    }
+                }
+
+                activeHandle = Async.run(
+                    work = {
+                        streamVerifyAndInstall(ctx, info, cancelled) { phase, done, total ->
+                            mainHandler.post {
+                                if (cancelled.get()) return@post
+                                val frac = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                                progressBar.setProgress(frac)
+                                progressPct.text = "${(frac * 100f).toInt()}%"
+                                progressLabel.text = if (phase == "Downloading…" && done > 0L && total > 0L) {
+                                    "Downloading… ${formatBytes(done)} / ${formatBytes(total)}"
+                                } else {
+                                    phase
+                                }
+                            }
+                        }
+                    },
+                    onSuccess = {
+                        activeHandle = null
+                        if (cancelled.get()) {
+                            installBusy.set(false)
+                            setIdleUi()
+                        }
+                    },
+                    onError = { err ->
+                        activeHandle = null
+                        installBusy.set(false)
+                        activeStatusListener = null
+                        if (!cancelled.get()) {
+                            setIdleUi(err.message ?: "Download failed")
+                        } else {
+                            setIdleUi()
+                        }
+                    },
+                )
+            }
+
             val wrap = Ui.vBox(ctx).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 val hp = Theme.dp(ctx, 20f)
@@ -333,7 +851,7 @@ object AppUpdater {
                 )
                 addView(Ui.spacer(ctx, 10f))
 
-                // Version transition chips: v1.0.0 -> [v1.1.0] [292 KB]
+                // Version transition chips: v1.1.2 -> [v1.1.3] [305 KB]
                 val verRow = Ui.hBox(ctx, Gravity.CENTER).apply {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -366,74 +884,82 @@ object AppUpdater {
                 addView(Ui.spacer(ctx, 16f))
 
                 if (bullets.isNotEmpty()) {
-                    val notesCard = Ui.vBox(ctx).apply {
-                        background = Theme.roundRect(ctx, 0xFFFAF7FD.toInt(), 14f, 0xFFE9DCF7.toInt(), 1f)
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                        )
-                        setPadding(Theme.dp(ctx, 16f), Theme.dp(ctx, 14f), Theme.dp(ctx, 16f), Theme.dp(ctx, 14f))
-                        addView(Ui.tv(ctx, "What's New", 13.5f, Theme.PURPLE, weight = FontWeight.SEMIBOLD))
-                        addView(Ui.spacer(ctx, 8f))
-                        for ((i, line) in bullets.withIndex()) {
-                            if (i > 0) addView(Ui.spacer(ctx, 6f))
-                            addView(
-                                Ui.hBox(ctx, Gravity.TOP).apply {
-                                    addView(
-                                        View(ctx).apply {
-                                            val dot = Theme.dp(ctx, 5f)
-                                            layoutParams = LinearLayout.LayoutParams(dot, dot).apply {
-                                                topMargin = Theme.dp(ctx, 6.5f)
-                                                marginEnd = Theme.dp(ctx, 9f)
-                                            }
-                                            background = Theme.circle(ctx, Theme.PURPLE_LIGHT)
-                                        },
-                                    )
-                                    addView(
-                                        Ui.tv(ctx, line, 13f, Theme.TEXT_PRIMARY).apply {
-                                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                                            setLineSpacing(Theme.dpF(ctx, 1.5f), 1f)
-                                        },
-                                    )
-                                },
-                            )
-                        }
-                    }
-                    addView(notesCard)
-                    addView(Ui.spacer(ctx, 18f))
+                    addView(buildNotesCard(ctx, bullets))
+                    addView(Ui.spacer(ctx, 16f))
                 }
 
-                // Balanced action buttons: Later | Download APK
+                // Inline download & verification progress strip (hidden until user taps Update Now)
+                progressWrap = Ui.vBox(ctx).apply {
+                    visibility = View.GONE
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { bottomMargin = Theme.dp(ctx, 14f) }
+                    addView(
+                        Ui.hBox(ctx, Gravity.CENTER_VERTICAL).apply {
+                            progressLabel = Ui.tv(ctx, "Downloading…", 12.5f, Theme.TEXT_SECONDARY, weight = FontWeight.MEDIUM, maxLines = 1).apply {
+                                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                            }
+                            progressPct = Ui.tv(ctx, "0%", 12.5f, Theme.PURPLE, weight = FontWeight.SEMIBOLD, maxLines = 1)
+                            addView(progressLabel)
+                            addView(Ui.spacer(ctx, wDp = 8f))
+                            addView(progressPct)
+                        },
+                    )
+                    addView(Ui.spacer(ctx, 7f))
+                    progressBar = SlimProgressBar(ctx).apply {
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(ctx, 6f))
+                    }
+                    addView(progressBar)
+                }
+                addView(progressWrap)
+
+                // Balanced action buttons: Later (or Cancel) | Update Now
                 val btnRow = Ui.hBox(ctx).apply {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                     )
-                    val laterBtn = Ui.tv(ctx, "Later", 14.5f, Theme.TEXT_PRIMARY, weight = FontWeight.MEDIUM).apply {
+                    leftBtn = Ui.tv(ctx, "Later", 14.5f, Theme.TEXT_PRIMARY, weight = FontWeight.MEDIUM).apply {
                         gravity = Gravity.CENTER
                         background = Theme.ripple(Theme.roundRect(ctx, Theme.WHITE, 12f, Theme.DIVIDER, 1f))
                         layoutParams = LinearLayout.LayoutParams(0, Theme.dp(ctx, 46f), 0.78f)
                         isClickable = true
                         Ui.attachPressScale(this)
                         setOnClickListener {
-                            dismissTag(ctx, info.tag)
-                            dismiss()
-                            onLater?.invoke()
+                            if (installBusy.get()) {
+                                cancelled.set(true)
+                                activeHandle?.cancel()
+                                activeHandle = null
+                                installBusy.set(false)
+                                cleanupListeners()
+                                setIdleUi()
+                            } else {
+                                cleanupListeners()
+                                dismissTag(ctx, info.tag)
+                                dismiss()
+                                onLater?.invoke()
+                            }
                         }
                     }
-                    val dlBtn = Ui.primaryButton(ctx, "Download APK", Theme.PURPLE, 12f, 46f) {
-                        dismiss()
-                        openUrl(ctx, info.apkUrl)
+                    primaryBtn = Ui.primaryButton(
+                        ctx,
+                        if (hasDirectApk) "Update Now" else "Download APK",
+                        Theme.PURPLE,
+                        12f,
+                        46f,
+                    ) {
+                        startDirectInstall()
                     }.apply {
                         layoutParams = LinearLayout.LayoutParams(0, Theme.dp(ctx, 46f), 1.22f)
                     }
-                    addView(laterBtn)
+                    addView(leftBtn)
                     addView(Ui.spacer(ctx, wDp = 10f))
-                    addView(dlBtn)
+                    addView(primaryBtn)
                 }
                 addView(btnRow)
 
-                if (info.htmlUrl != info.apkUrl) {
+                if (info.htmlUrl.isNotEmpty()) {
                     addView(Ui.spacer(ctx, 12f))
                     addView(
                         Ui.tv(ctx, "View release on GitHub", 12.5f, Theme.TEXT_SECONDARY, weight = FontWeight.MEDIUM).apply {
@@ -441,12 +967,90 @@ object AppUpdater {
                             setPadding(Theme.dp(ctx, 12f), Theme.dp(ctx, 4f), Theme.dp(ctx, 12f), Theme.dp(ctx, 4f))
                             isClickable = true
                             setOnClickListener {
+                                cleanupListeners()
                                 dismiss()
                                 openUrl(ctx, info.htmlUrl)
                             }
                         },
                     )
                 }
+            }
+            scroll.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {}
+                override fun onViewDetachedFromWindow(v: View) {
+                    if (!installBusy.get()) {
+                        activeStatusListener = null
+                    }
+                }
+            })
+            scroll.addView(wrap)
+            scroll
+        }
+    }
+
+    /** One-time celebratory post-update "What's New" bottom sheet. */
+    fun showWhatsNewSheet(app: AppNavigator, info: ReleaseInfo) {
+        val ctx = app.ctx
+        val bullets = parseHighlightBullets(info.notes)
+
+        app.showBottomSheet("What's New") { dismiss ->
+            val scroll = ScrollView(ctx).apply { isVerticalScrollBarEnabled = false }
+            val wrap = Ui.vBox(ctx).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                val hp = Theme.dp(ctx, 20f)
+                setPadding(hp, Theme.dp(ctx, 10f), hp, Theme.dp(ctx, 20f))
+
+                // Layered Ncell purple check emblem
+                val outerSz = Theme.dp(ctx, 64f)
+                val innerSz = Theme.dp(ctx, 44f)
+                val emblem = FrameLayout(ctx).apply {
+                    layoutParams = LinearLayout.LayoutParams(outerSz, outerSz)
+                    background = Theme.circle(ctx, Theme.LAVENDER_BG)
+                    addView(
+                        FrameLayout(ctx).apply {
+                            background = Theme.circle(ctx, Theme.PURPLE)
+                            val isz = Theme.dp(ctx, 22f)
+                            addView(
+                                Ui.iconView(ctx, IconType.CHECK, Theme.WHITE, 22f),
+                                FrameLayout.LayoutParams(isz, isz, Gravity.CENTER),
+                            )
+                        },
+                        FrameLayout.LayoutParams(innerSz, innerSz, Gravity.CENTER),
+                    )
+                }
+                addView(emblem)
+                Anim.pop(emblem, 0.72f)
+                addView(Ui.spacer(ctx, 14f))
+
+                addView(
+                    Ui.tv(ctx, "Updated to ${info.displayVersion}", 19f, Theme.TEXT_PRIMARY, weight = FontWeight.SEMIBOLD).apply {
+                        gravity = Gravity.CENTER_HORIZONTAL
+                    },
+                )
+                addView(Ui.spacer(ctx, 6f))
+                addView(
+                    Ui.tv(
+                        ctx,
+                        if (bullets.isNotEmpty()) "Here's what changed in this release."
+                        else "You're now running Ncell Lite ${info.displayVersion}.",
+                        13f,
+                        Theme.TEXT_SECONDARY,
+                    ).apply {
+                        gravity = Gravity.CENTER_HORIZONTAL
+                    },
+                )
+                addView(Ui.spacer(ctx, 16f))
+
+                if (bullets.isNotEmpty()) {
+                    addView(buildNotesCard(ctx, bullets, heading = "Highlights"))
+                    addView(Ui.spacer(ctx, 18f))
+                }
+
+                addView(
+                    Ui.primaryButton(ctx, "Got it", Theme.PURPLE, 12f, 46f) {
+                        dismiss()
+                    },
+                )
             }
             scroll.addView(wrap)
             scroll
@@ -463,6 +1067,32 @@ object AppUpdater {
 
     /** Crisp pure-Kotlin download icon for the update banner & sheet. */
     fun createIconView(ctx: Context, tint: Int): View = DownloadArrowGraphic(ctx, tint)
+
+    /** Lightweight rounded purple progress bar (zero allocations during updates). */
+    private class SlimProgressBar(ctx: Context) : View(ctx) {
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Theme.LAVENDER_BG }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Theme.PURPLE }
+        private var progress = 0f
+
+        fun setProgress(value: Float) {
+            val clamped = value.coerceIn(0f, 1f)
+            if (clamped == progress) return
+            progress = clamped
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val r = h * 0.5f
+            canvas.drawRoundRect(0f, 0f, w, h, r, r, trackPaint)
+            val fillW = (w * progress).coerceAtLeast(if (progress > 0f) h else 0f)
+            if (fillW > 0f) {
+                canvas.drawRoundRect(0f, 0f, fillW.coerceAtMost(w), h, r, r, fillPaint)
+            }
+        }
+    }
 
     private class DownloadArrowGraphic(ctx: Context, tint: Int) : View(ctx) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

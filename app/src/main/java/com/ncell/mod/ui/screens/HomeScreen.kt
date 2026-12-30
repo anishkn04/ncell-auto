@@ -56,6 +56,7 @@ class HomeScreen(app: AppNavigator) : Screen(app) {
     private var refreshing = false
     private var cacheLoaded = false
     private var updateCheckedThisSession = false
+    private var homeVisible = false
     private val refreshAfterDraw = Runnable {
         refreshAll()
         checkForAppUpdate()
@@ -153,6 +154,7 @@ class HomeScreen(app: AppNavigator) : Screen(app) {
     }
 
     override fun onAppear() {
+        homeVisible = true
         if (!cacheLoaded) {
             loadCachedAndRender()
             cacheLoaded = true
@@ -164,6 +166,7 @@ class HomeScreen(app: AppNavigator) : Screen(app) {
     }
 
     override fun onDisappear() {
+        homeVisible = false
         swipeRefresh.removeCallbacks(refreshAfterDraw)
         dotPulse?.cancel()
         if (::shakeWin.isInitialized) shakeWin.stop()
@@ -681,10 +684,13 @@ class HomeScreen(app: AppNavigator) : Screen(app) {
     private fun checkForAppUpdate() {
         if (updateCheckedThisSession) return
         updateCheckedThisSession = true
+        AppUpdater.checkAndShowWhatsNew(app) { homeVisible }
         AppUpdater.check(ctx, force = false) { res ->
-            if (!::updateBannerSlot.isInitialized) return@check
+            if (!::updateBannerSlot.isInitialized || !homeVisible) return@check
             if (res is AppUpdater.CheckResult.UpdateAvailable && !AppUpdater.isDismissed(ctx, res.release.tag)) {
                 showUpdateBanner(res.release)
+            } else if (res is AppUpdater.CheckResult.UpToDate) {
+                updateBannerSlot.visibility = View.GONE
             }
         }
     }

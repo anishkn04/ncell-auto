@@ -104,7 +104,7 @@ class AuthManager(val store: SessionStore) {
             NcellClient.post("/v1.0/user/refresh/token", body, null)
         } catch (e: NcellException.Api) {
             Log.w(TAG, "Token refresh failed: status=${e.status} code=${e.code}")
-            if (e.code in SESSION_DEAD_CODES || (e.status == 401 && e.code in ACCESS_EXPIRED_CODES)) {
+            if (e.code in SESSION_DEAD_CODES || e.code in ACCESS_EXPIRED_CODES || (e.status == 401 && e.code == "HTTP401")) {
                 val latest = store.activeAccount()
                 if (latest != null && latest.msisdn == account.msisdn && latest.refreshToken != oldRefresh) {
                     return@synchronized latest
@@ -161,7 +161,7 @@ class AuthManager(val store: SessionStore) {
                 val msg = if (e.code == "CAU2008") ResponseCodes.describe(e.code, e.payload) else "Session expired. Please log in again."
                 throw NcellException.SessionExpired(msg)
             }
-            val needsRefresh = e.status == 401 && (e.code in ACCESS_EXPIRED_CODES || e.code == "HTTP401")
+            val needsRefresh = e.code in ACCESS_EXPIRED_CODES || (e.status == 401 && e.code == "HTTP401")
             if (needsRefresh && !acc.refreshToken.isNullOrEmpty()) {
                 val refreshed = refreshActive(failedAccessToken = acc.accessToken)
                 try {

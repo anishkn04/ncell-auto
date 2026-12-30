@@ -153,6 +153,7 @@ class MainActivity : Activity(), AppNavigator {
     override fun onResume() {
         super.onResume()
         enableMaxRefreshRate()
+        com.ncell.mod.ui.AppUpdater.onHostResume(this)
         if (skipNextResumeAppear) {
             skipNextResumeAppear = false
         } else {

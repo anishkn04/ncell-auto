@@ -120,6 +120,35 @@ class LoginScreen(app: AppNavigator) : Screen(app) {
         center.addView(loginBtn)
 
         root.addView(center)
+
+        val verText = com.ncell.mod.ui.AppUpdater.currentDisplayVersion(ctx)
+        var checkingUpd = false
+        val verFooter = Ui.tv(ctx, verText, 12f, Theme.TEXT_MUTED, weight = FontWeight.MEDIUM).apply {
+            gravity = Gravity.CENTER
+            setPadding(Theme.dp(ctx, 16f), Theme.dp(ctx, 12f), Theme.dp(ctx, 16f), Theme.dp(ctx, 16f))
+            isClickable = true
+            setOnClickListener {
+                if (checkingUpd) return@setOnClickListener
+                checkingUpd = true
+                text = "Checking for updates…"
+                com.ncell.mod.ui.AppUpdater.check(ctx, force = true) { res ->
+                    checkingUpd = false
+                    text = verText
+                    when (res) {
+                        is com.ncell.mod.ui.AppUpdater.CheckResult.UpdateAvailable ->
+                            com.ncell.mod.ui.AppUpdater.showUpdateSheet(app, res.release)
+                        is com.ncell.mod.ui.AppUpdater.CheckResult.UpToDate ->
+                            Ui.toast(ctx, "You're up to date ($verText)")
+                        is com.ncell.mod.ui.AppUpdater.CheckResult.Failed ->
+                            Ui.toast(ctx, res.message)
+                    }
+                }
+            }
+        }
+        root.addView(
+            verFooter,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
         return root
     }
 }
