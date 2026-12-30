@@ -26,6 +26,9 @@ object NepalTime {
 
     fun nowUtcIsoMillis(): String = format("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").format(Date())
 
+    /** Current calendar day in Nepal Standard Time (UTC+05:45), formatted `yyyy-MM-dd`. */
+    fun todayDate(): String = format("yyyy-MM-dd").format(Date())
+
     fun nowTroubleTicketDateTime(offsetMs: Long = 0L): String =
         format("yyyy-MM-dd HH:mm:ss")
             .format(Date(System.currentTimeMillis() + offsetMs))

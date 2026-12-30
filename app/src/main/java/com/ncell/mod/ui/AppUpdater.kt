@@ -22,6 +22,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.ncell.mod.core.Async
+import com.ncell.mod.core.NepalTime
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -30,6 +31,7 @@ import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -41,6 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object AppUpdater {
     private const val REPO = "rohityadav-sas/ncell-lite"
+    private const val WORKER_LATEST_API = "https://ncell-lite-stats.ncell-automation.workers.dev/latest"
     private const val LATEST_API = "https://api.github.com/repos/$REPO/releases/latest"
     private const val TAG_API_PREFIX = "https://api.github.com/repos/$REPO/releases/tags/"
     private const val RELEASES_URL = "https://github.com/$REPO/releases/latest"
@@ -51,6 +54,9 @@ object AppUpdater {
     private const val KEY_DISMISSED_TAG = "upd_dismissed_tag"
     private const val KEY_LAST_SEEN_VER = "upd_last_seen_ver"
     private const val KEY_PENDING_PERM_AT = "upd_pending_perm_at"
+    private const val KEY_CLIENT_ID = "upd_client_id"
+    private const val KEY_LAST_PING_DAY = "upd_last_ping_day"
+    private const val KEY_LAST_PING_VER = "upd_last_ping_ver"
     private const val CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
     private const val CONNECT_TIMEOUT_MS = 6_000
     private const val READ_TIMEOUT_MS = 15_000
@@ -248,8 +254,9 @@ object AppUpdater {
     }
 
     /**
-     * Checks GitHub Releases on a background thread.
-     * When [force] is false, returns cached data immediately if checked within 6 hours.
+     * Checks latest release on a background thread via the edge-cached Worker (with silent fallback
+     * to GitHub Releases API). Piggybacks one anonymous daily active ping per Nepal day (UTC+05:45)
+     * or app version upgrade with zero extra round-trips.
      */
     fun check(ctx: Context, force: Boolean = false, onResult: (CheckResult) -> Unit) {
         val appCtx = ctx.applicationContext
@@ -258,8 +265,11 @@ object AppUpdater {
         val now = System.currentTimeMillis()
         val lastChecked = p.getLong(KEY_CHECKED_AT, 0L)
         val cached = readCachedRelease(appCtx)
+        val today = NepalTime.todayDate()
+        val needsPing = p.getString(KEY_LAST_PING_DAY, null) != today ||
+            p.getString(KEY_LAST_PING_VER, null) != cur
 
-        if (!force && cached != null && (now - lastChecked) in 0L until CHECK_INTERVAL_MS) {
+        if (!force && !needsPing && cached != null && (now - lastChecked) in 0L until CHECK_INTERVAL_MS) {
             val res = if (isNewer(cached.tag, cur)) {
                 CheckResult.UpdateAvailable(cached, cur)
             } else {
@@ -270,24 +280,81 @@ object AppUpdater {
         }
 
         Async.run(
-            work = { fetchLatest(appCtx, cur, cached) },
+            work = { fetchLatest(appCtx, cur, cached, today, needsPing) },
             onSuccess = { onResult(it) },
             onError = { t -> onResult(CheckResult.Failed(t.message ?: "Could not check for updates")) },
         )
     }
 
-    private fun fetchLatest(ctx: Context, currentVer: String, cached: ReleaseInfo?): CheckResult {
+    private fun clientId(ctx: Context): String {
         val p = prefs(ctx)
-        val etag = p.getString(KEY_ETAG, null).orEmpty()
-        val conn = (URL(LATEST_API).openConnection() as HttpURLConnection).apply {
+        p.getString(KEY_CLIENT_ID, null)?.takeIf { it.length == 36 }?.let { return it }
+        synchronized(this) {
+            p.getString(KEY_CLIENT_ID, null)?.takeIf { it.length == 36 }?.let { return it }
+            val generated = UUID.randomUUID().toString()
+            p.edit().putString(KEY_CLIENT_ID, generated).apply()
+            return generated
+        }
+    }
+
+    private fun fetchLatest(
+        ctx: Context,
+        currentVer: String,
+        cached: ReleaseInfo?,
+        today: String,
+        sendPing: Boolean,
+    ): CheckResult {
+        try {
+            fetchLatestFromEndpoint(
+                ctx = ctx,
+                url = WORKER_LATEST_API,
+                currentVer = currentVer,
+                cached = cached,
+                today = today,
+                sendPing = sendPing,
+                isWorker = true,
+            )?.let { return it }
+        } catch (_: Throwable) {
+            // Silent fallback to GitHub Releases API if Worker is unreachable or errors.
+        }
+        return fetchLatestFromEndpoint(
+            ctx = ctx,
+            url = LATEST_API,
+            currentVer = currentVer,
+            cached = cached,
+            today = today,
+            sendPing = false,
+            isWorker = false,
+        ) ?: CheckResult.Failed("Could not check for updates")
+    }
+
+    private fun fetchLatestFromEndpoint(
+        ctx: Context,
+        url: String,
+        currentVer: String,
+        cached: ReleaseInfo?,
+        today: String,
+        sendPing: Boolean,
+        isWorker: Boolean,
+    ): CheckResult? {
+        val p = prefs(ctx)
+        val etag = if (isWorker) p.getString(KEY_ETAG, null).orEmpty() else ""
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = 6_000
             instanceFollowRedirects = true
             useCaches = false
-            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("Accept", if (isWorker) "application/json" else "application/vnd.github+json")
             setRequestProperty("User-Agent", "ncell-lite/$currentVer")
-            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            if (!isWorker) {
+                setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            } else if (sendPing) {
+                setRequestProperty("X-Ping", "1")
+                setRequestProperty("X-Client-Id", clientId(ctx))
+                setRequestProperty("X-App-Version", currentVer)
+                setRequestProperty("X-Android-Sdk", Build.VERSION.SDK_INT.toString())
+            }
             if (etag.isNotEmpty() && cached != null) {
                 setRequestProperty("If-None-Match", etag)
             }
@@ -296,7 +363,13 @@ object AppUpdater {
             val status = conn.responseCode
             val now = System.currentTimeMillis()
             if (status == HttpURLConnection.HTTP_NOT_MODIFIED && cached != null) {
-                p.edit().putLong(KEY_CHECKED_AT, now).apply()
+                p.edit().apply {
+                    putLong(KEY_CHECKED_AT, now)
+                    if (isWorker && sendPing) {
+                        putString(KEY_LAST_PING_DAY, today)
+                        putString(KEY_LAST_PING_VER, currentVer)
+                    }
+                }.apply()
                 return if (isNewer(cached.tag, currentVer)) {
                     CheckResult.UpdateAvailable(cached, currentVer)
                 } else {
@@ -304,6 +377,7 @@ object AppUpdater {
                 }
             }
             if (status !in 200..299) {
+                if (isWorker) return null
                 return CheckResult.Failed(
                     if (status == 403 || status == 429) "GitHub rate limit reached. Try again later."
                     else "Update check failed (HTTP $status)",
@@ -313,12 +387,18 @@ object AppUpdater {
                 BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).readText()
             }
             val info = parseRelease(JSONObject(raw))
-                ?: return CheckResult.Failed("Invalid release data from GitHub")
+                ?: return if (isWorker) null else CheckResult.Failed("Invalid release data from GitHub")
             val newEtag = conn.getHeaderField("ETag")?.trim().orEmpty()
             p.edit().apply {
                 putLong(KEY_CHECKED_AT, now)
                 putString(KEY_CACHED_JSON, serializeRelease(info).toString())
-                if (newEtag.isNotEmpty()) putString(KEY_ETAG, newEtag)
+                if (isWorker) {
+                    if (newEtag.isNotEmpty()) putString(KEY_ETAG, newEtag)
+                    if (sendPing) {
+                        putString(KEY_LAST_PING_DAY, today)
+                        putString(KEY_LAST_PING_VER, currentVer)
+                    }
+                }
             }.apply()
 
             return if (isNewer(info.tag, currentVer)) {

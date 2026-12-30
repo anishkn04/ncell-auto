@@ -285,7 +285,7 @@ class UsageHistoryScreen(
         })
 
         // Show hairline SyncStrip ONLY when refreshing cached data (no double-loading on cold load)
-        if (cached != null && !forceRefresh && msisdn != null && app.store.isFresh(msisdn, cacheKey, 60_000L)) {
+        if (cached != null && !forceRefresh && app.store.isFresh(msisdn, cacheKey, 60_000L)) {
             syncStrip.setSyncing(false)
             return
         }
@@ -806,7 +806,7 @@ class UsageHistoryScreen(
                 cachedRows.add(Triple(o.optString("t"), o.optString("r"), o.optString("s")))
             }
             renderRows(cachedRows)
-            if (!forceRefresh && msisdn != null && app.store.isFresh(msisdn, cacheKey, 60_000L)) {
+            if (!forceRefresh && app.store.isFresh(msisdn, cacheKey, 60_000L)) {
                 syncStrip.setSyncing(false)
                 return
             }

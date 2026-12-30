@@ -39,7 +39,7 @@ class RoamingScreen(app: AppNavigator) : Screen(app) {
         "SE Asia/ ME" to ("🌇" to "https://www.business.ncell.com.np/en/individual/roaming/7-day-se-asia-and-me-combo")
     )
     private val flags by lazy {
-        Locale.getISOCountries().associateBy { Locale("", it).getDisplayCountry(Locale.US).lowercase(Locale.US) }
+        Locale.getISOCountries().associateBy { Locale.Builder().setRegion(it).build().getDisplayCountry(Locale.US).lowercase(Locale.US) }
     }
     private lateinit var listBox: LinearLayout
     private lateinit var syncStrip: SyncStrip
@@ -122,7 +122,7 @@ class RoamingScreen(app: AppNavigator) : Screen(app) {
             isPrepaid = cached!!.optBoolean("prepaid", true)
             countries = jsonArrayToList(cached.optJSONArray("list"))
             renderList()
-            if (!forceRefresh && msisdn != null && app.store.isFresh(msisdn, "roaming_countries", 10 * 60_000L)) {
+            if (!forceRefresh && app.store.isFresh(msisdn, "roaming_countries", 10 * 60_000L)) {
                 syncStrip.setSyncing(false)
                 return
             }
