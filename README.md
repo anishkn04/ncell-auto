@@ -1,44 +1,22 @@
 # Ncell Auto
 
-This personal fork of [Ncell Lite](https://github.com/rohityadav-sas/ncell-lite) adds daily 100 MB and free Shake & Win auto-claims to Home. See the [setup and build guide](AUTO-CLAIMS.md). The upstream documentation follows below.
+[Download the latest signed APK](https://github.com/anishkn04/ncell-auto/releases/latest) · [Setup and build guide](AUTO-CLAIMS.md)
 
----
+This personal fork of [Ncell Lite](https://github.com/rohityadav-sas/ncell-lite) adds optional daily 100 MB and free Shake & Win claims to Home. It requires Android 8 or newer and uses AndroidX WorkManager for background checks. Android may delay checks when the device is offline or asleep.
 
-<div align="center">
+Install the APK from Releases to receive updates signed with the same key. Ncell Auto installs alongside Ncell Lite. Signing in may end your previous Ncell session. Preview both offers on Home before enabling automation.
 
-![ncell-lite](assets/banner.svg)
+Ncell Auto is an unofficial community project independent of Ncell. Offer availability and eligibility depend on Ncell.
 
-<br/>
+## Privacy and permissions
 
-[![Pure Kotlin](https://img.shields.io/badge/Pure_Kotlin-0_Dependencies-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](#privacy-security--permissions)
-[![Android](https://img.shields.io/badge/Android-7.0%2B_(API_24)-1F9D55?style=for-the-badge&logo=android&logoColor=white)](#build-from-source)
-[![License](https://img.shields.io/badge/License-MIT-3B126B?style=for-the-badge)](LICENSE)
+The app uses Android Keystore to protect login tokens and disables Android backup. It does not request SMS access.
 
-**An ultra-lightweight, ad-free, open-source Android client for Ncell — built in 100% pure Kotlin with zero third-party dependencies.**
-
-</div>
-
----
-
-> [!IMPORTANT]
-> **Unofficial Client Disclaimer:** `ncell-lite` is an independent, community-built open-source client and is **not affiliated with Ncell Axiata Limited**.
-
----
-
-## Privacy, Security & Permissions
-
-Because `ncell-lite` is open-source and has **zero third-party libraries**, you can audit every single line of code yourself:
-
-- **Direct HTTPS only:** Talks strictly to official Ncell endpoints (`sca.ncell.com.np`, etc.) and zero third-party analytics, or ads.
-- **Hardware-encrypted local sessions:** Access & refresh tokens are encrypted at rest with **AES-256-GCM** using a key generated inside `AndroidKeyStore` ([Crypto.kt](app/src/main/java/com/ncell/mod/core/Crypto.kt)), with `android:allowBackup="false"`.
-- **Minimal permissions:**
-
-| Permission | Required? | Purpose |
-| --- | --- | --- |
-| `INTERNET` | Yes | Direct HTTPS communication with official Ncell APIs. |
-| `CAMERA` | Optional | Only requested if you tap the scratch-card PIN scanner inside Recharge. |
-
----
+| Permission | Purpose |
+| --- | --- |
+| Internet | Contact Ncell and load online services. |
+| Notifications | Show automatic claim results if allowed. |
+| Camera | Scan a scratch-card PIN when using Recharge. |
 
 ## Build from Source
 

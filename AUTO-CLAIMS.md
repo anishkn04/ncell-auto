@@ -44,4 +44,4 @@ Match the base version in gradle.properties. Increase the auto revision for ever
 
 The Ncell Auto workflow tests, lints and builds debug on pull requests and pushes to the default branch. Release tags starting with v must match the expected format and point to a commit on that branch. Only a valid new tag publishes a release. To test the complete signing path without publishing, use **Actions → Ncell Auto → Run workflow**, select the default branch and enter the next tag. The dry run creates no Git tag or release.
 
-Keep the four NCELL signing secrets in Actions and the original key backed up privately. Signing takes place after Gradle exits. Only the signed APK and checksum are uploaded as assets. Review workflow changes before granting anyone write access to this private repository.
+Keep the four NCELL signing secrets in Actions and the original key backed up privately. Signing takes place after Gradle exits. Only the signed APK and checksum are uploaded as assets. Review workflow changes before granting anyone write access to this repository.
