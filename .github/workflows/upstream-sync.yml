@@ -1,0 +1,111 @@
+name: Upstream release sync
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: upstream-release-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout Ncell Auto
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: local/auto-claims
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Find latest upstream release
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release=$(gh api repos/rohityadav-sas/ncell-lite/releases/latest)
+          tag=$(jq -r '.tag_name' <<< "$release")
+          target=$(jq -r '.target_commitish' <<< "$release")
+          url=$(jq -r '.html_url' <<< "$release")
+          published=$(jq -r '.published_at // "unknown"' <<< "$release")
+          notes=$(jq -r '.body // "No release notes provided."' <<< "$release")
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || ! "$target" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "::error::Upstream release has an invalid tag or target commit"
+            exit 1
+          fi
+          printf 'tag=%s\ncommit=%s\nurl=%s\npublished=%s\n' "$tag" "$target" "$url" "$published" >> "$GITHUB_OUTPUT"
+          {
+            echo 'notes<<NcellAutoReleaseNotes'
+            printf '%s\n' "$notes"
+            echo 'NcellAutoReleaseNotes'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Prepare upstream merge branch
+        id: branch
+        env:
+          TAG: ${{ steps.upstream.outputs.tag }}
+          COMMIT: ${{ steps.upstream.outputs.commit }}
+        run: |
+          set -euo pipefail
+          branch=automation/upstream-release-sync
+          git fetch origin local/auto-claims
+          git fetch https://github.com/rohityadav-sas/ncell-lite.git "$COMMIT"
+          git checkout --force -B "$branch" origin/local/auto-claims
+          if git merge-base --is-ancestor "$COMMIT" HEAD; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if ! git merge --no-ff --no-edit "$COMMIT" -m "chore(upstream): merge Ncell Lite $TAG"; then
+            git merge --abort || true
+            echo "::error::Upstream $TAG conflicts with Ncell Auto. No PR branch was changed."
+            exit 1
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Java
+        if: steps.branch.outputs.changed == 'true'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Test and lint merged changes
+        if: steps.branch.outputs.changed == 'true'
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon
+
+      - name: Open or update upstream sync pull request
+        if: steps.branch.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.upstream.outputs.tag }}
+          URL: ${{ steps.upstream.outputs.url }}
+          PUBLISHED: ${{ steps.upstream.outputs.published }}
+          NOTES: ${{ steps.upstream.outputs.notes }}
+        run: |
+          set -euo pipefail
+          branch=automation/upstream-release-sync
+          git push --force-with-lease origin "$branch"
+          body=$(mktemp)
+          trap 'rm -f "$body"' EXIT
+          {
+            printf 'This PR merges upstream Ncell Lite release [%s](%s), published %s, into Ncell Auto for review.\n\n' "$TAG" "$URL" "$PUBLISHED"
+            printf 'The workflow passed unit tests, Android lint, and a debug build on the merged tree. Review API, signing, version, updater, and claim-flow changes before merging.\n\n'
+            printf '### Upstream release notes\n\n%s\n' "$NOTES"
+          } > "$body"
+          number=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --base local/auto-claims --state open --json number --jq '.[0].number // empty')
+          if [[ -n "$number" ]]; then
+            gh pr edit "$number" --repo "$GITHUB_REPOSITORY" --title "chore(upstream): sync Ncell Lite $TAG" --body-file "$body"
+          else
+            gh pr create --repo "$GITHUB_REPOSITORY" --head "$branch" --base local/auto-claims \
+              --title "chore(upstream): sync Ncell Lite $TAG" --body-file "$body"
+          fi

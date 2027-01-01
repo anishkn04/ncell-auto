@@ -45,3 +45,7 @@ Match the base version in gradle.properties. Increase the auto revision for ever
 The Ncell Auto workflow tests, lints and builds debug on pull requests and pushes to the default branch. Release tags starting with v must match the expected format and point to a commit on that branch. Only a valid new tag publishes a release. To test the complete signing path without publishing, use **Actions → Ncell Auto → Run workflow**, select the default branch and enter the next tag. The dry run creates no Git tag or release.
 
 Keep the four NCELL signing secrets in Actions and the original key backed up privately. Signing takes place after Gradle exits. Only the signed APK and checksum are uploaded as assets. Review workflow changes before granting anyone write access to this repository.
+
+## Upstream release sync
+
+The **Upstream release sync** workflow checks Rohit’s latest Ncell Lite release every six hours and can also be run manually from GitHub Actions. When the release commit is not already in Ncell Auto, it builds a branch named `automation/upstream-release-sync`, merges the upstream commit, runs unit tests, lint and a debug build, then opens or updates a pull request against `local/auto-claims`. It does not merge the PR. A merge conflict or failed check leaves the default branch unchanged and reports a failed workflow run.
