@@ -77,8 +77,8 @@ class MainActivity : Activity(), AppNavigator {
         setTheme(R.style.Theme_App)
         super.onCreate(savedInstanceState)
 
-        store = SessionStore(applicationContext)
-        auth = AuthManager(store)
+        store = (application as AutoApp).store
+        auth = (application as AutoApp).auth
 
         @Suppress("DEPRECATION")
         window.statusBarColor = Theme.WHITE

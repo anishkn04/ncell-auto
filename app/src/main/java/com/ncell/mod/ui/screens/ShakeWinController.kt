@@ -758,7 +758,7 @@ class ShakeWinController(
                     val termCode = resolveTermCode(plan)
                     val resolvedPrice = plan.optJSONObject("productOfferingPrice")?.opt("price")?.toString()
                         ?.takeIf { it.isNotBlank() } ?: formatPrice(offer.offerPrice)
-                    AccountApi.subscribe(
+                    val submit = { AccountApi.subscribe(
                         acc = acc,
                         plan = plan,
                         medium = if (fromDeeplink) "LINK" else "SHAKE",
@@ -766,7 +766,11 @@ class ShakeWinController(
                         overridePrice = if (offer.originalPrice != null) formatPrice(offer.offerPrice) else resolvedPrice,
                         termCode = termCode,
                         deeplinkClickId = clickId,
-                    )
+                    ) }
+                    if (offer.offerPrice == 0.0) {
+                        (ctx.applicationContext as com.ncell.mod.AutoApp).claims(acc.msisdn)
+                            .manual(com.ncell.mod.Reward.SHAKE,submit)
+                    } else submit()
                     try {
                         AccountApi.logShakeOfferSubscription(acc, offer.id)
                     } catch (_: Throwable) {

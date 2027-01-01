@@ -171,6 +171,7 @@ object AppUpdater {
      *   or via a single lightweight tag lookup if updated externally).
      */
     fun checkAndShowWhatsNew(app: AppNavigator, isAlive: () -> Boolean = { true }): Boolean {
+        if (app.ctx.packageName == "dev.anishkn.ncell.auto") return false
         val appCtx = app.ctx.applicationContext
         if (app.store.activeMsisdnHint() == null) return false
         val cur = currentVersion(appCtx)
@@ -259,6 +260,7 @@ object AppUpdater {
      * or app version upgrade with zero extra round-trips.
      */
     fun check(ctx: Context, force: Boolean = false, onResult: (CheckResult) -> Unit) {
+        if (ctx.packageName == "dev.anishkn.ncell.auto") return onResult(CheckResult.Failed("Local build. Update from your fork."))
         val appCtx = ctx.applicationContext
         val cur = currentVersion(appCtx)
         val p = prefs(appCtx)

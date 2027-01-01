@@ -20,3 +20,5 @@
     public static void checkReturnedValueIsNotNull(...);
     public static void checkFieldIsNotNull(...);
 }
+-keep class com.ncell.mod.ClaimWorker { public <init>(android.content.Context, androidx.work.WorkerParameters); }
+-keep class androidx.work.impl.WorkDatabase_Impl { *; }

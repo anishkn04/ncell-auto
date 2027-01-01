@@ -1,3 +1,9 @@
+# Ncell Auto
+
+This personal fork of [Ncell Lite](https://github.com/rohityadav-sas/ncell-lite) adds daily 100 MB and free Shake & Win auto-claims to Home. See the [setup and build guide](AUTO-CLAIMS.md). The upstream documentation follows below.
+
+---
+
 <div align="center">
 
 ![ncell-lite](assets/banner.svg)

@@ -1,0 +1,24 @@
+# Ncell Auto
+
+Local Android 8+ fork of Ncell Lite 1.1.3 (ea69e3b5711e865d300b1ae3beaf83aeb07f4c16).
+The application ID is dev.anishkn.ncell.auto. The official app and Lite can stay installed.
+Signing in with the same number may invalidate the previous login. The fork does not install upstream updates.
+
+## First use
+
+1. Sign in with your own number and OTP on the phone.
+2. On Home, tap **Preview free offers**. This reads recent pack history and current offers without subscribing. Verify the 100 MB title, code and time against your last activation.
+3. Tap **Daily 100 MB**, review the offer, then choose **Enable**. Repeat for **Shake & Win**. Each switch starts its own checks and may submit immediately when eligible. Turn a switch off to stop future checks. An in-flight request cannot be recalled.
+4. Allow notifications for results. Use the existing pack history screen to check uncertain results.
+
+Only the active number is checked. The daily pack must have an explicit zero price, match the reviewed code and names, and be the verified product 5021027 in Data or the fallback Best Offers list. Shake requires a qualifying free offer. Paid packs stay manual.
+
+The automation uses Nepal time, a one-minute cooldown margin and a 00:05 reset after a skipped day. Shake waits for the daily pack check when both are due on the same day. Android can delay jobs during sleep or while offline. Force-stopping the app prevents background work until it is reopened. Missing or changed offers are rechecked hourly. Read failures are rechecked after 30 minutes. An attempted subscription reserves that reward before sending, even on timeout. No same-day submission retry.
+
+## Local build
+
+Use JDK 21 and Android SDK 36. Run `./gradlew :app:testDebugUnitTest :app:assembleDebug` for offline unit tests and the debug APK after dependencies are cached. To produce a signed release, run `./gradlew :app:assembleRelease -x :app:recompressReleaseApk`. Back up the local signing/key.p12 and keystore.properties privately to preserve the ability to install updates. These are excluded from version control and the source archive. A fresh clone can use the upstream scripts/setup-keys.sh with a new key for a separate installation.
+
+Claim policy and response validation live in Offers.kt. AutoApp.kt coordinates the shared session, scheduling, and submissions. ClaimCard.kt renders the Home controls. The original MIT license applies to upstream code.
+
+The carrier may return an empty subscription history even when a previous claim succeeded. On first setup or after a reinstall, check the activation SMS and wait at least 24 hours after yesterday’s successful activation before enabling. This app has no SMS permission. Once enabled, the local timestamp survives process restarts and APK upgrades. If the free product changes code, automatic activation stops until the code is verified and updated in Offers.kt.

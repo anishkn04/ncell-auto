@@ -25,8 +25,8 @@ android {
     namespace = "com.ncell.mod"
     compileSdk = 36
     defaultConfig {
-        applicationId = "com.ncell.mod"
-        minSdk = 24
+        applicationId = "dev.anishkn.ncell.auto"
+        minSdk = 26
         targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersionName
@@ -184,4 +184,10 @@ val recompressReleaseApk = tasks.register("recompressReleaseApk") {
 
 tasks.matching { it.name == "assembleRelease" }.configureEach {
     finalizedBy(recompressReleaseApk)
+}
+
+dependencies {
+    implementation("androidx.work:work-runtime:2.10.1")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

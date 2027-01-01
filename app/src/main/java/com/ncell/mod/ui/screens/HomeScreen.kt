@@ -127,6 +127,9 @@ class HomeScreen(app: AppNavigator) : Screen(app) {
         }
 
         bodyContainer.addView(buildAccountCard())
+        bodyContainer.addView(claimCard(), LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = Theme.dp(ctx, 14f)
+        })
         updateBannerSlot = FrameLayout(ctx).apply { visibility = View.GONE }
         bodyContainer.addView(updateBannerSlot, LinearLayout.LayoutParams(-1, -2))
         quickAccess = buildQuickAccessSection()

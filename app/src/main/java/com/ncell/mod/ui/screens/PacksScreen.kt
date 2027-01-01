@@ -2260,7 +2260,14 @@ class ConfirmPurchaseScreen(
             ) {
                 busy = true
                 launchWithLoader(
-                    work = { app.auth.authenticated { AccountApi.subscribe(it, plan) } },
+                    work = {
+                        app.auth.authenticated { account ->
+                            if (com.ncell.mod.parsePack(plan,0)?.daily == true) {
+                                (ctx.applicationContext as com.ncell.mod.AutoApp).claims(account.msisdn)
+                                    .manual(com.ncell.mod.Reward.DATA) { AccountApi.subscribe(account,plan) }
+                            } else AccountApi.subscribe(account,plan)
+                        }
+                    },
                     onSuccess = {
                         busy = false
                         app.showDialog(

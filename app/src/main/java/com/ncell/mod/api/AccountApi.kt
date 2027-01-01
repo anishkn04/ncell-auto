@@ -308,6 +308,8 @@ object AccountApi {
             return null
         }
         repeat(3) {
+            val destination = java.net.URI(current)
+            if (destination.scheme != "https" || destination.host?.endsWith(".ncell.com.np") != true) return null
             val conn = (java.net.URL(current).openConnection() as java.net.HttpURLConnection).apply {
                 requestMethod = "HEAD"
                 instanceFollowRedirects = false
