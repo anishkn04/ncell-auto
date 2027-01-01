@@ -20,7 +20,14 @@ class AutoApp : Application() {
 enum class Reward(val label: String) { DATA("Daily 100 MB"), SHAKE("Shake & Win") }
 
 data class Candidate(val pack: Pack, val raw: JSONObject)
-data class Preview(val candidate: Candidate?, val due: Long, val note: String, val eligible: Long = due, val savedPin: String? = null)
+data class Preview(
+    val candidate: Candidate?,
+    val due: Long,
+    val note: String,
+    val eligible: Long = due,
+    val savedPin: String? = null,
+    val historyVerified: Boolean = true,
+)
 
 class Claims(private val app: AutoApp, private val number: String) {
     val prefs = app.getSharedPreferences("claims_$number", Context.MODE_PRIVATE)
@@ -144,11 +151,14 @@ class Claims(private val app: AutoApp, private val number: String) {
     }
 
     fun preview(r: Reward): Preview {
-        val records = recent()
         val candidate = if (r == Reward.DATA) data() else shake()
         if (candidate == null) return Preview(null,now+3_600_000,"No verified free offer")
         val pack = candidate.pack
-        val prior = maxOf(last(r),records.latest(pack))
+        // Ncell sometimes returns a successful history response with no history
+        // list, or a transient HTTP error. Still preview the live offer and make
+        // the uncertainty explicit. A successful activation is persisted locally.
+        val records = runCatching { recent() }
+        val prior = maxOf(last(r),records.getOrDefault(emptyList()).latest(pack))
         if (r == Reward.SHAKE) {
             val blocked = app.getSharedPreferences("ncell_mod_prefs",Context.MODE_PRIVATE)
                 .getString("shake_blocked_$number","{}")
@@ -157,8 +167,12 @@ class Claims(private val app: AutoApp, private val number: String) {
         }
         val eligible = nextDue(now,prior,r == Reward.DATA)
         val due = if (r == Reward.DATA) applySkip(now,eligible,resumeAt()) else eligible
-        val message = if (due > now) "Eligible from ${stamp(due)}" else "Ready · Rs. 0"
-        return Preview(candidate,due,message,eligible)
+        val message = when {
+            !records.isSuccess -> "History unavailable · ${records.exceptionOrNull()?.message.orEmpty().take(90)}"
+            due > now -> "Eligible from ${stamp(due)}"
+            else -> "Ready · Rs. 0"
+        }
+        return Preview(candidate,due,message,eligible,historyVerified=records.isSuccess)
     }
 
     private fun report(r: Reward, text: String, next: Long, notify: Boolean = false) {

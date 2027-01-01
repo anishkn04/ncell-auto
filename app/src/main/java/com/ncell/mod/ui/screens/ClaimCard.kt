@@ -48,7 +48,8 @@ fun HomeScreen.claimCard(): View {
                 onSuccess = { preview ->
                     val pack = preview.candidate?.pack
                     val text = if (pack == null && skipUntil != null && preview.savedPin != null) "Daily 100 MB is unavailable now. The saved pack (5021027) must be free when checked." else if (pack == null) preview.note else
-                        "${pack.title} · Rs. 0\n${pack.validity}\n${pack.detail.take(240)}\nCode ${pack.code}\n${preview.note}"
+                        "${pack.title} · Rs. 0\n${pack.validity}\n${pack.detail.take(240)}\nCode ${pack.code}\n${preview.note}" +
+                            if (preview.historyVerified) "" else "\n\nNcell's history check failed. If you claimed this pack elsewhere recently, wait until you're eligible before enabling."
                     if (pack == null && reward == Reward.DATA && preview.savedPin == null) {
                         app.showDialog("Daily 100 MB",text,negativeLabel="",positiveLabel="OK")
                     } else {

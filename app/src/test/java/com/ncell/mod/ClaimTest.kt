@@ -99,6 +99,15 @@ class ClaimTest {
         assertFalse(parsePack(raw.put("subscriptionCode","unrelated"),1)!!.daily)
         assertTrue(history(JSONObject("""{"productSubscriptionHistoryResponse":[]}""")).isEmpty())
     }
+
+    @Test fun historyCheckFailureDoesNotBlockOfferPreview() {
+        val candidate = Candidate(daily, product())
+        val badHistory = runCatching { history(JSONObject()) }
+        val preview = Preview(candidate, 1L, "History unavailable", historyVerified = badHistory.isSuccess)
+        assertFalse(preview.historyVerified)
+        assertNotNull(preview.candidate)
+        assertTrue(preview.note.contains("History unavailable"))
+    }
     @Test fun shakeFreeUnitRequiresExplicitZero() {
         val offer = JSONObject().put("shakeOfferId","sample")
         val raw = JSONObject("""{"ncellName":"Free Unlimited TikTok_SCA","techInfo":{"subscriptionCode":"5022133"},"productOfferingPriceList":[{"price":"0.00","priceUom":"FREE"}]}""")
