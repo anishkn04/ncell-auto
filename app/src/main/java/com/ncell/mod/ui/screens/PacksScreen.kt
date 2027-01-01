@@ -2262,9 +2262,10 @@ class ConfirmPurchaseScreen(
                 launchWithLoader(
                     work = {
                         app.auth.authenticated { account ->
-                            if (com.ncell.mod.parsePack(plan,0)?.daily == true) {
+                            val selected = com.ncell.mod.parsePack(plan,0)
+                            if (selected?.daily == true) {
                                 (ctx.applicationContext as com.ncell.mod.AutoApp).claims(account.msisdn)
-                                    .manual(com.ncell.mod.Reward.DATA) { AccountApi.subscribe(account,plan) }
+                                    .manual(com.ncell.mod.Reward.DATA,selected) { AccountApi.subscribe(account,plan) }
                             } else AccountApi.subscribe(account,plan)
                         }
                     },

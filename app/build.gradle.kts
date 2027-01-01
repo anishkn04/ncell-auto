@@ -28,8 +28,8 @@ android {
         applicationId = "dev.anishkn.ncell.auto"
         minSdk = 26
         targetSdk = 36
-        versionCode = appVersionCode
-        versionName = appVersionName
+        versionCode = appVersionCode + 3
+        versionName = "$appVersionName-auto.4"
     }
     signingConfigs {
         if (releaseSigningReady) create("release") {

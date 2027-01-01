@@ -20,7 +20,7 @@ class AutoApp : Application() {
 enum class Reward(val label: String) { DATA("Daily 100 MB"), SHAKE("Shake & Win") }
 
 data class Candidate(val pack: Pack, val raw: JSONObject)
-data class Preview(val candidate: Candidate?, val due: Long, val note: String)
+data class Preview(val candidate: Candidate?, val due: Long, val note: String, val eligible: Long = due, val savedPin: String? = null)
 
 class Claims(private val app: AutoApp, private val number: String) {
     val prefs = app.getSharedPreferences("claims_$number", Context.MODE_PRIVATE)
@@ -29,7 +29,19 @@ class Claims(private val app: AutoApp, private val number: String) {
     fun enabled(r: Reward) = prefs.getBoolean(r.name,false)
     fun note(r: Reward) = prefs.getString("note$r",null) ?: "Off"
     fun due(r: Reward) = prefs.getLong("due$r",0)
+    fun resumeAt() = prefs.getLong("resumeData",0L)
+    fun setResumeAt(time: Long) {
+        if (!active() || !enabled(Reward.DATA)) return
+        prefs.edit().putLong("resumeData",time).remove("skipFromOff").apply()
+        schedule()
+    }
+
     fun scheduled(r: Reward): Long {
+        if (prefs.getBoolean("skipFromOff",false) && now < resumeAt()) {
+            return if (r == Reward.DATA) maxOf(due(r),resumeAt()) else due(r)
+        }
+        if (r == Reward.DATA) return applySkip(now,due(r),resumeAt())
+        // Keep Shake on its usual schedule even when data skips a day.
         val data = if (r == Reward.SHAKE && enabled(Reward.DATA)) due(Reward.DATA) else null
         return coordinated(due(r),data)
     }
@@ -40,14 +52,22 @@ class Claims(private val app: AutoApp, private val number: String) {
         call(it)
     }
 
-    fun toggle(r: Reward, preview: Preview?) {
+    fun toggle(r: Reward, preview: Preview?, skipUntil: Long? = null) {
         check(active())
         val on = preview != null
         val edit = prefs.edit().putBoolean(r.name,on)
         if (on) {
             val check = requireNotNull(preview)
-            if (r == Reward.DATA) edit.putString("pin",requireNotNull(check.candidate).pack.identity)
-            edit.putLong("due$r", check.due).putString("note$r",check.note)
+            if (r == Reward.DATA) {
+                val pin = check.candidate?.pack?.identity ?: requireNotNull(check.savedPin)
+                edit.putString("pin",pin)
+            }
+            if (skipUntil != null) {
+                require(r == Reward.DATA && skipUntil > now)
+                edit.putLong("resumeData",skipUntil).putBoolean("skipFromOff",true)
+            }
+            edit.putLong("due$r", check.eligible).putString("note$r",
+                if (skipUntil != null) "Scheduled · Daily 100 MB" else check.note)
         }
         edit.apply()
         schedule()
@@ -112,6 +132,17 @@ class Claims(private val app: AutoApp, private val number: String) {
 
     private fun recent() = history(read { HistoryApi.packHistory(it,days=3,pageSize=100) })
 
+    // A claimed pack can vanish from the catalog. Only schedule a future lookup
+    // from a saved identity. The worker still requires a fresh candidate to submit.
+    fun setupPreview(r: Reward): Preview {
+        val live = preview(r)
+        if (r != Reward.DATA || live.candidate != null) return live
+        val pin = prefs.getString("pin",null) ?: return live
+        val eligible = savedDataDue(now,last(r),pin) ?: return live
+        val due = applySkip(now,eligible,resumeAt())
+        return Preview(null,due,"Daily 100 MB is unavailable now. Recheck the saved free pack (5021027) from ${stamp(due)}.",eligible,pin)
+    }
+
     fun preview(r: Reward): Preview {
         val records = recent()
         val candidate = if (r == Reward.DATA) data() else shake()
@@ -124,9 +155,10 @@ class Claims(private val app: AutoApp, private val number: String) {
             val until = JSONObject(blocked ?: "{}").optLong(pack.shake,0)
             if (until > now) return Preview(candidate,until,"Already claimed · check after ${stamp(until)}")
         }
-        val due = nextDue(now,prior,r == Reward.DATA)
+        val eligible = nextDue(now,prior,r == Reward.DATA)
+        val due = if (r == Reward.DATA) applySkip(now,eligible,resumeAt()) else eligible
         val message = if (due > now) "Eligible from ${stamp(due)}" else "Ready · Rs. 0"
-        return Preview(candidate,due,message)
+        return Preview(candidate,due,message,eligible)
     }
 
     private fun report(r: Reward, text: String, next: Long, notify: Boolean = false) {
@@ -142,7 +174,9 @@ class Claims(private val app: AutoApp, private val number: String) {
     }
 
     // Share the once-only reservation with the original manual free claim buttons.
-    fun manual(r: Reward, send: () -> JSONObject): JSONObject = synchronized(app.lock) {
+    fun manual(r: Reward, send: () -> JSONObject): JSONObject = manual(r,null,send)
+
+    fun manual(r: Reward, pack: Pack?, send: () -> JSONObject): JSONObject = synchronized(app.lock) {
         check(active()) { "Account changed" }
         val at = now
         val daily = r == Reward.DATA
@@ -151,7 +185,9 @@ class Claims(private val app: AutoApp, private val number: String) {
             .putString("note$r","Manual attempt · check history").commit())
         send().also {
             val done = now
-            prefs.edit().putLong("last$r",done).putLong("due$r",nextDue(done,done,daily))
+            val edit = prefs.edit()
+            if (daily && pack?.daily == true) edit.putString("pin",pack.identity)
+            edit.putLong("last$r",done).putLong("due$r",nextDue(done,done,daily))
                 .putString("note$r","Claimed manually · ${stamp(done)}").commit()
         }
     }
@@ -159,7 +195,7 @@ class Claims(private val app: AutoApp, private val number: String) {
     fun run(stopped: () -> Boolean) = synchronized(app.lock) {
         val batch = Reward.entries.filter { enabled(it) && scheduled(it) <= now }
         for (r in batch) {
-            if (!enabled(r) || !active() || stopped() || due(r)>now) continue
+            if (!enabled(r) || !active() || stopped() || scheduled(r)>now) continue
             try {
                 val result = preview(r)
                 val candidate = result.candidate
@@ -181,6 +217,7 @@ class Claims(private val app: AutoApp, private val number: String) {
                 }
                 if (acc.isExpired()) throw NcellException.SessionExpired()
                 if (!active() || acc.msisdn != number || stopped() || !enabled(r)) continue
+                if (r == Reward.DATA && scheduled(r) > at) continue
                 val sent = dispatch(true,true,p,nextDue(at,last(r),r==Reward.DATA)>at,{
                     prefs.edit().putLong("code.${p.code}",at).putLong("last$r",at).putLong("due$r",next)
                         .putString("note$r","Pending · ${stamp(at)}").commit()

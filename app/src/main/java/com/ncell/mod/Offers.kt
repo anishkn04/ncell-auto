@@ -14,6 +14,21 @@ fun day(ms: Long) = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
 fun stamp(ms: Long): String = Instant.ofEpochMilli(ms).atZone(zone)
     .format(DateTimeFormatter.ofPattern("d MMM, HH:mm"))
 fun start(ms: Long) = day(ms).atTime(0, 5).atZone(zone).toInstant().toEpochMilli()
+fun resumeAfterTomorrow(now: Long) =
+    day(now).plusDays(2).atTime(0,5).atZone(zone).toInstant().toEpochMilli()
+
+// Keep the raw deadline for Undo. Also catch work that was due today but ran late.
+fun applySkip(now: Long, due: Long, resume: Long): Long {
+    if (resume <= now || due >= resume) return due
+    val skippedMidnight = day(resume).minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    return if (maxOf(now,due) >= skippedMidnight) resume else due
+}
+
+fun savedDataDue(now: Long, last: Long, pin: String): Long? {
+    if (last <= 0 || !pin.startsWith("5021027|")) return null
+    return nextDue(now,last,true).takeIf { it > now }
+}
+
 fun coordinated(own: Long, data: Long?): Long =
     if (data != null && day(data) == day(own)) maxOf(data,own) else own
 

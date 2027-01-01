@@ -109,4 +109,47 @@ class ClaimTest {
         price.remove("price")
         assertNull(parsePack(raw,-1,offer))
     }
+
+    @Test fun skipTomorrowAndUndo() {
+        val now = at("2027-01-01 17:40:00")
+        val due = at("2027-01-02 17:35:55")
+        val resume = resumeAfterTomorrow(now)
+        assertEquals(at("2027-01-03 00:05:00"),resume)
+        assertEquals(resume,applySkip(now,due,resume))
+        assertEquals(due,applySkip(now,due,0))
+        assertEquals(now,applySkip(now,now,resume))
+        assertEquals(due,coordinated(at("2027-01-02 00:05:00"),due))
+    }
+
+    @Test fun delayedWorkCannotRunOnSkippedDay() {
+        val now = at("2026-12-31 21:00:00")
+        val resume = resumeAfterTomorrow(now)
+        assertEquals(at("2027-01-02 00:05:00"),resume)
+        for (t in listOf("2027-01-01 00:00:00","2027-01-01 23:59:59","2027-01-02 00:04:59")) {
+            assertEquals(resume,applySkip(at(t),now,resume))
+        }
+        assertTrue(applySkip(resume,now,resume) <= resume)
+    }
+
+    @Test fun manualClaimThenEnableRespectsCooldown() {
+        val claimed = at("2027-01-01 14:30:18")
+        val enable = at("2027-01-01 18:00:00")
+        val prior = maxOf(claimed,emptyList<Record>().latest(daily))
+        assertEquals(at("2027-01-02 14:31:18"),nextDue(enable,prior,true))
+        val resume = resumeAfterTomorrow(enable)
+        val manualDuringSkip = at("2027-01-02 13:00:00")
+        assertEquals(at("2027-01-03 13:01:00"),applySkip(manualDuringSkip,
+            nextDue(manualDuringSkip,manualDuringSkip,true),resume))
+        assertEquals(resume,nextDue(resume,claimed,true))
+    }
+    @Test fun claimedPackHiddenUntilTomorrow() {
+        val now = at("2027-01-01 17:45:00")
+        val last = at("2027-01-01 17:34:55")
+        val next = savedDataDue(now,last,daily.identity)
+        assertEquals(at("2027-01-02 17:35:55"),next)
+        assertEquals(at("2027-01-03 00:05:00"),applySkip(now,next!!,resumeAfterTomorrow(now)))
+        assertNull(savedDataDue(now,last,"other"))
+        assertNull(savedDataDue(now,0,daily.identity))
+        assertNull(savedDataDue(next,last,daily.identity))
+    }
 }

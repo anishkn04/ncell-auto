@@ -15,6 +15,12 @@ Only the active number is checked. The daily pack must have an explicit zero pri
 
 The automation uses Nepal time, a one-minute cooldown margin and a 00:05 reset after a skipped day. Shake waits for the daily pack check when both are due on the same day. Android can delay jobs during sleep or while offline. Force-stopping the app prevents background work until it is reopened. Missing or changed offers are rechecked hourly. Read failures are rechecked after 30 minutes. An attempted subscription reserves that reward before sending, even on timeout. No same-day submission retry.
 
+## Skip a day
+
+Tap **Skip a day** under Daily 100 MB on Home and confirm the date. If automation is off, review the offer and choose **Enable & skip** to schedule a future start without making an immediate claim. The app skips tomorrow in Nepal and targets 12:05 AM the following day. Today's claim and Shake & Win stay on their usual schedules. **Undo skip** restores the normal schedule. The skip survives a restart and toggling automation off and on.
+
+A manual 100 MB claim through Buy Packs in this app records a timestamp even with auto-claim off. Turning it on respects the cooldown. If the pack disappears after a claim, the saved offer identity and local timestamp allow scheduling a future check. The worker must still verify the live offer and zero price before subscribing. Claiming manually during a skipped day starts a new cooldown and pushes back the next check.
+
 ## Local build
 
 Use JDK 21 and Android SDK 36. Run `./gradlew :app:testDebugUnitTest :app:assembleDebug` for offline unit tests and the debug APK after dependencies are cached. To produce a signed release, run `./gradlew :app:assembleRelease -x :app:recompressReleaseApk`. Back up the local signing/key.p12 and keystore.properties privately to preserve the ability to install updates. These are excluded from version control and the source archive. A fresh clone can use the upstream scripts/setup-keys.sh with a new key for a separate installation.
