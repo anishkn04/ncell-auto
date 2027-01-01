@@ -4,13 +4,15 @@ import java.util.zip.ZipFile
 
 plugins { id("com.android.application") }
 
+// CI signs the finished APK with apksigner. Gradle never needs the CI keystore.
+val externalSigning = providers.gradleProperty("ncell.externalSigning").orNull == "true"
 val signingProperties = Properties()
 val signingFile = rootProject.file("keystore.properties")
-if (signingFile.isFile) signingFile.inputStream().use { signingProperties.load(it) }
+if (!externalSigning && signingFile.isFile) signingFile.inputStream().use { signingProperties.load(it) }
 val signingKeys = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
 val releaseSigningReady = signingKeys.all { !signingProperties.getProperty(it).isNullOrBlank() } &&
     rootProject.file(signingProperties.getProperty("storeFile", "missing")).isFile
-if (gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) } && !releaseSigningReady) {
+if (gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) } && !releaseSigningReady && !externalSigning) {
     throw GradleException("Release signing is not configured. Run scripts/setup-keys.sh (Linux) or scripts\\setup-keys.ps1 (Windows) first.")
 }
 
@@ -19,7 +21,9 @@ val versionParts = appVersionName.split('.').mapNotNull { it.toIntOrNull() }
 require(versionParts.size == 3 && versionParts.all { it >= 0 } && versionParts[1] < 100 && versionParts[2] < 100) {
     "ncell.version in gradle.properties must be X.Y.Z with Y,Z < 100 (got '$appVersionName')"
 }
-val appVersionCode = versionParts[0] * 10000 + versionParts[1] * 100 + versionParts[2]
+// Keep the fork revision increasing across upstream upgrades. auto.4 shipped as 10106.
+val revision = providers.gradleProperty("ncell.revision").get().toInt()
+require(revision in 4..2_099_989_898) { "Invalid Ncell Auto revision" }
 
 android {
     namespace = "com.ncell.mod"
@@ -28,8 +32,8 @@ android {
         applicationId = "dev.anishkn.ncell.auto"
         minSdk = 26
         targetSdk = 36
-        versionCode = appVersionCode + 3
-        versionName = "$appVersionName-auto.4"
+        versionCode = 10102 + revision
+        versionName = "$appVersionName-auto.$revision"
     }
     signingConfigs {
         if (releaseSigningReady) create("release") {

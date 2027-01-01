@@ -28,3 +28,20 @@ Use JDK 21 and Android SDK 36. Run `./gradlew :app:testDebugUnitTest :app:assemb
 Claim policy and response validation live in Offers.kt. AutoApp.kt coordinates the shared session, scheduling, and submissions. ClaimCard.kt renders the Home controls. The original MIT license applies to upstream code.
 
 The carrier may return an empty subscription history even when a previous claim succeeded. On first setup or after a reinstall, check the activation SMS and wait at least 24 hours after yesterday’s successful activation before enabling. This app has no SMS permission. Once enabled, the local timestamp survives process restarts and APK upgrades. If the free product changes code, automatic activation stops until the code is verified and updated in Offers.kt.
+
+## GitHub releases
+
+Use [Releases](https://github.com/anishkn04/ncell-auto/releases) for the signed APK and SHA256SUMS. Download both to the same directory and run `sha256sum -c SHA256SUMS`. The local signing certificate must match the fingerprint in `scripts/sign-release.sh`.
+
+Push the commit to `local/auto-claims` before tagging it. For the next release after auto.4, run these commands from that branch.
+
+```sh
+git tag v1.1.3-auto.5
+git push origin v1.1.3-auto.5
+```
+
+Match the base version in gradle.properties. Increase the auto revision for every release, including after an upstream version change. Android version codes are 10102 plus this revision. A local build defaults to the revision in gradle.properties. Pass `-Pncell.revision=5` to build auto.5 locally.
+
+The Ncell Auto workflow tests, lints and builds debug on pull requests and pushes to the default branch. Release tags starting with v must match the expected format and point to a commit on that branch. Only a valid new tag publishes a release. To test the complete signing path without publishing, use **Actions → Ncell Auto → Run workflow**, select the default branch and enter the next tag. The dry run creates no Git tag or release.
+
+Keep the four NCELL signing secrets in Actions and the original key backed up privately. Signing takes place after Gradle exits. Only the signed APK and checksum are uploaded as assets. Review workflow changes before granting anyone write access to this private repository.
