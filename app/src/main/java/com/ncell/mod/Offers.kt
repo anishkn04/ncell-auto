@@ -32,6 +32,24 @@ fun savedDataDue(now: Long, last: Long, pin: String): Long? {
 fun coordinated(own: Long, data: Long?): Long =
     if (data != null && day(data) == day(own)) maxOf(data,own) else own
 
+fun compareAppVersions(a: String, b: String): Int {
+    fun parsed(raw: String): Pair<List<Int>, Int> {
+        val clean = raw.trim().removePrefix("v").removePrefix("V").substringBefore('+')
+        val base = clean.substringBefore('-')
+        val revision = Regex("(?i)(?:^|-|\\.)auto\\.(\\d+)$").find(clean)
+            ?.groupValues?.getOrNull(1)?.toIntOrNull()
+        return base.split('.').map { it.toIntOrNull() ?: 0 } to (revision ?: 0)
+    }
+    val (pa, ra) = parsed(a)
+    val (pb, rb) = parsed(b)
+    for (i in 0 until maxOf(pa.size, pb.size)) {
+        val va = pa.getOrElse(i) { 0 }
+        val vb = pb.getOrElse(i) { 0 }
+        if (va != vb) return va.compareTo(vb)
+    }
+    return ra.compareTo(rb)
+}
+
 fun nextDue(now: Long, last: Long, daily: Boolean): Long {
     if (last <= 0 || day(last) < day(now).minusDays(1)) return start(now)
     val tomorrow = start(last) + DAY

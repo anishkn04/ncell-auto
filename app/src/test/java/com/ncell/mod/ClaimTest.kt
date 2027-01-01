@@ -161,4 +161,11 @@ class ClaimTest {
         assertNull(savedDataDue(now,0,daily.identity))
         assertNull(savedDataDue(next,last,daily.identity))
     }
+
+    @Test fun updaterDetectsAutoReleaseRevisions() {
+        assertTrue(compareAppVersions("v1.1.3-auto.8", "1.1.3-auto.7") > 0)
+        assertEquals(0,compareAppVersions("v1.1.3-auto.7", "1.1.3-auto.7"))
+        assertTrue(compareAppVersions("v1.1.3-auto.6", "1.1.3-auto.7") < 0)
+        assertTrue(compareAppVersions("v1.1.4-auto.1", "1.1.3-auto.7") > 0)
+    }
 }

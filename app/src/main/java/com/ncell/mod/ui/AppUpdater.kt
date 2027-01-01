@@ -23,6 +23,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.ncell.mod.core.Async
 import com.ncell.mod.core.NepalTime
+import com.ncell.mod.compareAppVersions
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -42,8 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - Post-update "What's New" sheet shown once on first launch after upgrading.
  */
 object AppUpdater {
-    private const val REPO = "rohityadav-sas/ncell-lite"
-    private const val WORKER_LATEST_API = "https://ncell-lite-stats.ncell-automation.workers.dev/latest"
+    private const val REPO = "anishkn04/ncell-auto"
     private const val LATEST_API = "https://api.github.com/repos/$REPO/releases/latest"
     private const val TAG_API_PREFIX = "https://api.github.com/repos/$REPO/releases/tags/"
     private const val RELEASES_URL = "https://github.com/$REPO/releases/latest"
@@ -129,22 +129,7 @@ object AppUpdater {
     fun isNewer(remoteTag: String, currentVersion: String): Boolean =
         compareSemver(remoteTag, currentVersion) > 0
 
-    internal fun compareSemver(a: String, b: String): Int {
-        fun parts(raw: String): List<Int> {
-            val clean = raw.trim().removePrefix("v").removePrefix("V")
-                .substringBefore('-').substringBefore('+')
-            return clean.split('.').map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
-        }
-        val pa = parts(a)
-        val pb = parts(b)
-        val maxLen = maxOf(pa.size, pb.size)
-        for (i in 0 until maxLen) {
-            val va = pa.getOrElse(i) { 0 }
-            val vb = pb.getOrElse(i) { 0 }
-            if (va != vb) return va.compareTo(vb)
-        }
-        return 0
-    }
+    internal fun compareSemver(a: String, b: String): Int = compareAppVersions(a, b)
 
     /** Called from MainActivity.onResume() to auto-continue download right after unknown-sources toggle. */
     fun onHostResume(ctx: Context) {
@@ -171,7 +156,6 @@ object AppUpdater {
      *   or via a single lightweight tag lookup if updated externally).
      */
     fun checkAndShowWhatsNew(app: AppNavigator, isAlive: () -> Boolean = { true }): Boolean {
-        if (app.ctx.packageName == "dev.anishkn.ncell.auto") return false
         val appCtx = app.ctx.applicationContext
         if (app.store.activeMsisdnHint() == null) return false
         val cur = currentVersion(appCtx)
@@ -260,7 +244,6 @@ object AppUpdater {
      * or app version upgrade with zero extra round-trips.
      */
     fun check(ctx: Context, force: Boolean = false, onResult: (CheckResult) -> Unit) {
-        if (ctx.packageName == "dev.anishkn.ncell.auto") return onResult(CheckResult.Failed("Local build. Update from your fork."))
         val appCtx = ctx.applicationContext
         val cur = currentVersion(appCtx)
         val p = prefs(appCtx)
@@ -306,19 +289,6 @@ object AppUpdater {
         today: String,
         sendPing: Boolean,
     ): CheckResult {
-        try {
-            fetchLatestFromEndpoint(
-                ctx = ctx,
-                url = WORKER_LATEST_API,
-                currentVer = currentVer,
-                cached = cached,
-                today = today,
-                sendPing = sendPing,
-                isWorker = true,
-            )?.let { return it }
-        } catch (_: Throwable) {
-            // Silent fallback to GitHub Releases API if Worker is unreachable or errors.
-        }
         return fetchLatestFromEndpoint(
             ctx = ctx,
             url = LATEST_API,
