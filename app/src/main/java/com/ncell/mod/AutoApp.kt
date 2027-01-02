@@ -25,7 +25,6 @@ data class Preview(
     val due: Long,
     val note: String,
     val eligible: Long = due,
-    val savedPin: String? = null,
     val historyVerified: Boolean = true,
 )
 
@@ -66,8 +65,9 @@ class Claims(private val app: AutoApp, private val number: String) {
         if (on) {
             val check = requireNotNull(preview)
             if (r == Reward.DATA) {
-                val pin = check.candidate?.pack?.identity ?: requireNotNull(check.savedPin)
-                edit.putString("pin",pin)
+                val pin = check.candidate?.pack?.identity ?: prefs.getString("pin",null)
+                edit.putBoolean("awaitingFirst",pin == null)
+                if (pin != null) edit.putString("pin",pin)
             }
             if (skipUntil != null) {
                 require(r == Reward.DATA && skipUntil > now)
@@ -139,19 +139,9 @@ class Claims(private val app: AutoApp, private val number: String) {
 
     private fun recent() = history(read { HistoryApi.packHistory(it,days=3,pageSize=100) })
 
-    // A claimed pack can vanish from the catalog. Only schedule a future lookup
-    // from a saved identity. The worker still requires a fresh candidate to submit.
-    fun setupPreview(r: Reward): Preview {
-        val live = preview(r)
-        if (r != Reward.DATA || live.candidate != null) return live
-        val pin = prefs.getString("pin",null) ?: return live
-        val eligible = savedDataDue(now,last(r),pin) ?: return live
-        val due = applySkip(now,eligible,resumeAt())
-        return Preview(null,due,"Daily 100 MB is unavailable now. Recheck the saved free pack (5021027) from ${stamp(due)}.",eligible,pin)
-    }
-
-    fun preview(r: Reward): Preview {
-        val candidate = if (r == Reward.DATA) data() else shake()
+    fun preview(r: Reward, skipUntil: Long? = null): Preview {
+        if (r == Reward.DATA) return dailyPreview(now,last(r),resumeAt(),skipUntil,::data,::recent)
+        val candidate = shake()
         if (candidate == null) return Preview(null,now+3_600_000,"No verified free offer")
         val pack = candidate.pack
         // Ncell sometimes returns a successful history response with no history
@@ -159,20 +149,17 @@ class Claims(private val app: AutoApp, private val number: String) {
         // the uncertainty explicit. A successful activation is persisted locally.
         val records = runCatching { recent() }
         val prior = maxOf(last(r),records.getOrDefault(emptyList()).latest(pack))
-        if (r == Reward.SHAKE) {
-            val blocked = app.getSharedPreferences("ncell_mod_prefs",Context.MODE_PRIVATE)
-                .getString("shake_blocked_$number","{}")
-            val until = JSONObject(blocked ?: "{}").optLong(pack.shake,0)
-            if (until > now) return Preview(candidate,until,"Already claimed · check after ${stamp(until)}")
-        }
-        val eligible = nextDue(now,prior,r == Reward.DATA)
-        val due = if (r == Reward.DATA) applySkip(now,eligible,resumeAt()) else eligible
+        val blocked = app.getSharedPreferences("ncell_mod_prefs",Context.MODE_PRIVATE)
+            .getString("shake_blocked_$number","{}")
+        val until = JSONObject(blocked ?: "{}").optLong(pack.shake,0)
+        if (until > now) return Preview(candidate,until,"Already claimed · check after ${stamp(until)}")
+        val due = nextDue(now,prior,false)
         val message = when {
             !records.isSuccess -> "History unavailable · ${records.exceptionOrNull()?.message.orEmpty().take(90)}"
             due > now -> "Eligible from ${stamp(due)}"
             else -> "Ready · Rs. 0"
         }
-        return Preview(candidate,due,message,eligible,historyVerified=records.isSuccess)
+        return Preview(candidate,due,message,historyVerified=records.isSuccess)
     }
 
     private fun report(r: Reward, text: String, next: Long, notify: Boolean = false) {
@@ -209,16 +196,18 @@ class Claims(private val app: AutoApp, private val number: String) {
     fun run(stopped: () -> Boolean) = synchronized(app.lock) {
         val batch = Reward.entries.filter { enabled(it) && scheduled(it) <= now }
         for (r in batch) {
-            if (!enabled(r) || !active() || stopped() || scheduled(r)>now) continue
+            // A data retry must not postpone a shake already due in this batch.
+            val deadline = if (r == Reward.SHAKE) due(r) else scheduled(r)
+            if (!enabled(r) || !active() || stopped() || deadline > now) continue
             try {
                 val result = preview(r)
                 val candidate = result.candidate
                 if (candidate == null || result.due > now) {
-                    report(r,result.note,result.due,candidate == null)
+                    report(r,result.note,result.due,r == Reward.SHAKE && candidate == null)
                     continue
                 }
                 val p = candidate.pack
-                if (r == Reward.DATA && p.identity != prefs.getString("pin",null)) {
+                if (r == Reward.DATA && !acceptsDaily(p,prefs.getString("pin",null),prefs.getBoolean("awaitingFirst",false))) {
                     report(r,"Offer changed · review on Home",now+3_600_000,true)
                     continue
                 }
@@ -233,7 +222,9 @@ class Claims(private val app: AutoApp, private val number: String) {
                 if (!active() || acc.msisdn != number || stopped() || !enabled(r)) continue
                 if (r == Reward.DATA && scheduled(r) > at) continue
                 val sent = dispatch(true,true,p,nextDue(at,last(r),r==Reward.DATA)>at,{
-                    prefs.edit().putLong("code.${p.code}",at).putLong("last$r",at).putLong("due$r",next)
+                    val edit = prefs.edit()
+                    if (r == Reward.DATA) edit.putString("pin",p.identity).remove("awaitingFirst")
+                    edit.putLong("code.${p.code}",at).putLong("last$r",at).putLong("due$r",next)
                         .putString("note$r","Pending · ${stamp(at)}").commit()
                 }) {
                     // Never wrap a subscription in authenticated(), which can replay a request.

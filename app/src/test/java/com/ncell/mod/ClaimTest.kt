@@ -102,8 +102,8 @@ class ClaimTest {
 
     @Test fun historyCheckFailureDoesNotBlockOfferPreview() {
         val candidate = Candidate(daily, product())
-        val badHistory = runCatching { history(JSONObject()) }
-        val preview = Preview(candidate, 1L, "History unavailable", historyVerified = badHistory.isSuccess)
+        val preview = dailyPreview(at("2027-01-01 12:00:00"),0,0,null,
+            { candidate },{ history(JSONObject()) })
         assertFalse(preview.historyVerified)
         assertNotNull(preview.candidate)
         assertTrue(preview.note.contains("History unavailable"))
@@ -154,12 +154,47 @@ class ClaimTest {
     @Test fun claimedPackHiddenUntilTomorrow() {
         val now = at("2027-01-01 17:45:00")
         val last = at("2027-01-01 17:34:55")
-        val next = savedDataDue(now,last,daily.identity)
-        assertEquals(at("2027-01-02 17:35:55"),next)
-        assertEquals(at("2027-01-03 00:05:00"),applySkip(now,next!!,resumeAfterTomorrow(now)))
-        assertNull(savedDataDue(now,last,"other"))
-        assertNull(savedDataDue(now,0,daily.identity))
-        assertNull(savedDataDue(next,last,daily.identity))
+        val due = at("2027-01-02 17:35:55")
+        assertEquals(due,dailyPreview(now,last,0,null,{ null },{ error("offline") }).due)
+        for (record in listOf(Record("","5021027",last),Record("Free 100MB","",last))) {
+            val hidden = dailyPreview(now,0,0,null,{ null },{ listOf(record) })
+            assertEquals(due,hidden.due)
+            assertNull(hidden.candidate)
+        }
+    }
+
+    @Test(expected = NcellException.SessionExpired::class)
+    fun sessionFailureIsNotAnUnavailableOffer() {
+        dailyPreview(at("2027-01-01 17:45:00"),0,0,null,
+            { Candidate(daily,product()) },{ throw NcellException.SessionExpired() })
+    }
+
+    @Test fun skipFromOffNeedsNoNetwork() {
+        val now = at("2027-01-01 17:45:00")
+        var calls = 0
+        val check = dailyPreview(now,0,0,resumeAfterTomorrow(now),
+            { calls++; null },{ calls++; emptyList() })
+        assertEquals(0,calls)
+        assertEquals(at("2027-01-03 00:05:00"),check.due)
+        assertTrue(check.eligible <= now)
+    }
+
+    @Test fun missingOfferRetriesThenAcceptsOnlyVerifiedDaily() {
+        val now = at("2027-01-01 17:45:00")
+        val missing = dailyPreview(now,0,0,null,{ null },{ error("no history") })
+        assertEquals(now+3_600_000,missing.due)
+        assertFalse(missing.historyVerified)
+        val offline = dailyPreview(now,0,0,null,{ error("offline") },{ emptyList() })
+        assertEquals(now+1_800_000,offline.due)
+        val live = dailyPreview(missing.due,0,0,null,{ Candidate(daily,product()) },{ emptyList() })
+        assertTrue(live.due <= missing.due)
+        assertTrue(acceptsDaily(live.candidate!!.pack,null,true))
+        assertFalse(acceptsDaily(daily,null,false))
+        assertTrue(acceptsDaily(daily,daily.identity,false))
+        assertFalse(acceptsDaily(daily,"old identity",true))
+        assertFalse(acceptsDaily(parsePack(product("10"),1)!!,null,true))
+        assertFalse(acceptsDaily(daily.copy(code="other"),null,true))
+        assertFalse(acceptsDaily(daily.copy(shake="reward"),null,true))
     }
 
     @Test fun updaterDetectsAutoReleaseRevisions() {

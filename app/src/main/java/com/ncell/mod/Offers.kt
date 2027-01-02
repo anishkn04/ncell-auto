@@ -1,6 +1,7 @@
 package com.ncell.mod
 
 import com.ncell.mod.core.NepalTime
+import com.ncell.mod.core.NcellException
 import com.ncell.mod.api.AccountApi.ResolvedDeeplink
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,9 +25,38 @@ fun applySkip(now: Long, due: Long, resume: Long): Long {
     return if (maxOf(now,due) >= skippedMidnight) resume else due
 }
 
-fun savedDataDue(now: Long, last: Long, pin: String): Long? {
-    if (last <= 0 || !pin.startsWith("5021027|")) return null
-    return nextDue(now,last,true).takeIf { it > now }
+fun acceptsDaily(pack: Pack, pin: String?, awaitingFirst: Boolean) =
+    pack.daily && (if (pin == null) awaitingFirst else pin == pack.identity)
+
+private fun <T> readDaily(call: () -> T) = runCatching(call).onFailure {
+    if (it is NcellException.NotLoggedIn || it is NcellException.SessionExpired) throw it
+}
+
+fun dailyPreview(now: Long, last: Long, resume: Long, skipUntil: Long?,
+                 catalog: () -> Candidate?, recent: () -> List<Record>): Preview {
+    if (skipUntil != null) {
+        val eligible = nextDue(now,last,true)
+        return Preview(null,maxOf(skipUntil,eligible),"Scheduled · Daily 100 MB",eligible)
+    }
+    val offer = readDaily(catalog)
+    val candidate = offer.getOrNull()
+    val records = readDaily(recent)
+    val prior = records.getOrDefault(emptyList()).latestDaily(candidate?.pack)
+    val eligible = nextDue(now,maxOf(last,prior),true)
+    val checkAt = when {
+        candidate != null || eligible > now -> eligible
+        offer.isFailure -> now + 1_800_000
+        else -> now + 3_600_000
+    }
+    val due = applySkip(now,checkAt,resume)
+    val message = when {
+        offer.isFailure -> "Couldn’t check Daily 100 MB"
+        candidate == null -> "Waiting for the free 100 MB offer"
+        due > now -> "Eligible from ${stamp(due)}"
+        records.isFailure -> "History unavailable"
+        else -> "Ready · Rs. 0"
+    }
+    return Preview(candidate,due,message,checkAt,historyVerified=records.isSuccess)
 }
 
 fun coordinated(own: Long, data: Long?): Long =
@@ -66,6 +96,8 @@ private fun amount(raw: String): BigDecimal? =
     raw.takeIf { it.matches(Regex("""[0-9]{1,8}(\.[0-9]{1,6})?""")) }
         ?.toBigDecimal()?.stripTrailingZeros()
 
+private val dailySize = Regex("""(?i)(?<![\d.])100\s*MB\b""")
+
 data class Pack(
     val code: String, val name: String, val title: String, val price: BigDecimal,
     val validity: String, val detail: String, val category: Long,
@@ -73,7 +105,7 @@ data class Pack(
 ) {
     val free get() = price.signum() == 0
     val daily get() = free && code == "5021027" && shake.isEmpty() &&
-        Regex("""(?i)(?<![\d.])100\s*MB\b""").containsMatchIn("$title $name")
+        dailySize.containsMatchIn("$title $name")
     val identity get() = "$code|$name|$title"
 }
 
@@ -136,6 +168,9 @@ fun history(json: JSONObject): List<Record> {
         Record(name,code,if (date.contains(':')) at else start(at)+DAY-300001)
     }
 }
+fun List<Record>.latestDaily(pack: Pack?): Long = if (pack != null) latest(pack) else
+    filter { it.code == "5021027" || dailySize.containsMatchIn(it.name) }.maxOfOrNull { it.time } ?: 0L
+
 fun List<Record>.latest(pack: Pack): Long = filter {
     it.code == pack.code || it.name.equals(pack.name,true) || it.name.equals(pack.title,true) ||
         (pack.daily && Regex("""(?i)(?<!\d)100\s*MB\b""").containsMatchIn(it.name))

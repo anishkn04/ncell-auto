@@ -44,30 +44,30 @@ fun HomeScreen.claimCard(): View {
         refreshers.add(update)
         fun enable(skipUntil: Long? = null) {
             launchWithLoader(
-                work = { claims.setupPreview(reward) },
+                work = { claims.preview(reward,skipUntil) },
                 onSuccess = { preview ->
                     val pack = preview.candidate?.pack
-                    val text = if (pack == null && skipUntil != null && preview.savedPin != null) "Daily 100 MB is unavailable now. The saved pack (5021027) must be free when checked." else if (pack == null) preview.note else
-                        "${pack.title} · Rs. 0\n${pack.validity}\n${pack.detail.take(240)}\nCode ${pack.code}\n${preview.note}" +
-                            if (preview.historyVerified) "" else "\n\nNcell's history check failed. If you claimed this pack elsewhere recently, wait until you're eligible before enabling."
-                    if (pack == null && reward == Reward.DATA && preview.savedPin == null) {
-                        app.showDialog("Daily 100 MB",text,negativeLabel="",positiveLabel="OK")
+                    val text = when {
+                        pack != null -> "${pack.title} · Rs. 0\n${pack.validity}\n${pack.detail.take(240)}\nCode ${pack.code}\n${preview.note}" +
+                            if (preview.historyVerified) "" else "\n\nHistory unavailable. If you claimed elsewhere recently, wait until eligible or use Skip a day."
+                        reward == Reward.SHAKE -> preview.note
+                        else -> "Only the free 100 MB pack (5021027) can be claimed. The app will verify it before subscribing." +
+                            if (skipUntil != null) "" else "\n\n${preview.note}. Next check ${stamp(preview.due)} Nepal time."
+                    }
+                    val prompt = if (skipUntil == null) {
+                        "Enable automatic free claims for ••••${number.takeLast(4)}? The app can claim automatically when eligible."
                     } else {
-                        val prompt = if (skipUntil == null) {
-                            "Enable automatic free claims for ••••${number.takeLast(4)}? The first check can run immediately."
-                        } else {
-                            "Enable Daily 100 MB for ••••${number.takeLast(4)} and skip ${day(skipUntil).minusDays(1)}? First check at ${stamp(maxOf(skipUntil,preview.eligible))} Nepal time."
-                        }
-                        app.showDialog(reward.label,"$text\n\n$prompt",
-                            "Cancel",if (skipUntil == null) "Enable" else "Enable & skip") {
-                            if (skipUntil != null && skipUntil != resumeAfterTomorrow(System.currentTimeMillis())) {
-                                Ui.toast(ctx,"The date changed. Choose the day again.")
-                            } else if (app.store.activeMsisdnHint() == number) {
-                                claims.toggle(reward,preview,skipUntil)
-                                refreshers.forEach { it() }
-                                if (Build.VERSION.SDK_INT >= 33) (ctx as Activity).requestPermissions(
-                                    arrayOf("android.permission.POST_NOTIFICATIONS"), 551)
-                            }
+                        "Enable Daily 100 MB for ••••${number.takeLast(4)} and skip ${day(skipUntil).minusDays(1)}? First check at ${stamp(maxOf(skipUntil,preview.eligible))} Nepal time."
+                    }
+                    app.showDialog(reward.label,"$text\n\n$prompt",
+                        "Cancel",if (skipUntil == null) "Enable" else "Enable & skip") {
+                        if (skipUntil != null && skipUntil != resumeAfterTomorrow(System.currentTimeMillis())) {
+                            Ui.toast(ctx,"The date changed. Choose the day again.")
+                        } else if (app.store.activeMsisdnHint() == number) {
+                            claims.toggle(reward,preview,skipUntil)
+                            refreshers.forEach { it() }
+                            if (Build.VERSION.SDK_INT >= 33) (ctx as Activity).requestPermissions(
+                                arrayOf("android.permission.POST_NOTIFICATIONS"), 551)
                         }
                     }
                 },

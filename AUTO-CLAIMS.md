@@ -8,18 +8,18 @@ Signing in with the same number may invalidate the previous login. The fork does
 
 1. Sign in with your own number and OTP on the phone.
 2. On Home, tap **Preview free offers**. This reads recent pack history and current offers without subscribing. Verify the 100 MB title, code and time against your last activation.
-3. Tap **Daily 100 MB**, review the offer, then choose **Enable**. Repeat for **Shake & Win**. Each switch starts its own checks and may submit immediately when eligible. Turn a switch off to stop future checks. An in-flight request cannot be recalled.
+3. Tap **Daily 100 MB**, review the offer or next check time, then choose **Enable**. Repeat for **Shake & Win**. Each switch starts its own checks and may submit immediately when eligible. Turn a switch off to stop future checks. An in-flight request cannot be recalled.
 4. Allow notifications for results. Use the existing pack history screen to check uncertain results.
 
-Only the active number is checked. The daily pack must have an explicit zero price, match the reviewed code and names, and be the verified product 5021027 in Data or the fallback Best Offers list. Shake requires a qualifying free offer. Paid packs stay manual.
+Only the active number is checked. The daily pack must have an explicit zero price, match the saved identity once established, and be the verified 100 MB product 5021027 in Data or the fallback Best Offers list. Shake requires a qualifying free offer. Paid packs stay manual.
 
 The automation uses Nepal time, a one-minute cooldown margin and a 00:05 reset after a skipped day. Shake waits for the daily pack check when both are due on the same day. Android can delay jobs during sleep or while offline. Force-stopping the app prevents background work until it is reopened. Missing or changed offers are rechecked hourly. Read failures are rechecked after 30 minutes. An attempted subscription reserves that reward before sending, even on timeout. No same-day submission retry.
 
 ## Skip a day
 
-Tap **Skip a day** under Daily 100 MB on Home and confirm the date. If automation is off, review the offer and choose **Enable & skip** to schedule a future start without making an immediate claim. The app skips tomorrow in Nepal and targets 12:05 AM the following day. Today's claim and Shake & Win stay on their usual schedules. **Undo skip** restores the normal schedule. The skip survives a restart and toggling automation off and on.
+Tap **Skip a day** under Daily 100 MB on Home and confirm the date. If automation is off, choose **Enable & skip** to schedule a future start without contacting Ncell. The app skips tomorrow in Nepal and targets 12:05 AM the following day. Today's claim and Shake & Win stay on their usual schedules. **Undo skip** restores the normal schedule. The skip survives a restart and toggling automation off and on.
 
-A manual 100 MB claim through Buy Packs in this app records a timestamp even with auto-claim off. Turning it on respects the cooldown. If the pack disappears after a claim, the saved offer identity and local timestamp allow scheduling a future check. The worker must still verify the live offer and zero price before subscribing. Claiming manually during a skipped day starts a new cooldown and pushes back the next check.
+A manual 100 MB claim through Buy Packs in this app records a timestamp even with auto-claim off. Turning it on respects the cooldown. If the pack disappears, you can still enable checks. The app uses recent history when available, even for claims made elsewhere. If no identity has been saved, the first qualifying offer is saved before submission. The worker must still verify the live offer and zero price before subscribing. Claiming manually during a skipped day starts a new cooldown and pushes back the next check.
 
 ## Local build
 
